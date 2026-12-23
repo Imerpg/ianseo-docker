@@ -1,0 +1,71 @@
+pub mod commands;
+pub mod config;
+pub mod docker;
+pub mod errors;
+pub mod network;
+pub mod state;
+pub mod workspace;
+
+use std::path::PathBuf;
+use tauri::Manager;
+
+use crate::state::AppRuntimeState;
+use crate::workspace::{load_preferences_from, preferences_file_path};
+
+fn resolve_embedded_stack_dir(app: &tauri::App) -> PathBuf {
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let candidate = res_dir.join("resources").join("stack");
+        if candidate.is_dir() {
+            return candidate;
+        }
+        let direct = res_dir.join("stack");
+        if direct.is_dir() {
+            return direct;
+        }
+    }
+    // Development fallback when running via `cargo tauri dev`
+    let manifest_stack = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("stack");
+    if manifest_stack.is_dir() {
+        return manifest_stack;
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let prefs = load_preferences_from(&preferences_file_path());
+            let embedded_dir = resolve_embedded_stack_dir(app);
+            app.manage(AppRuntimeState::new(prefs, embedded_dir));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_default_workspace_dir,
+            commands::inspect_workspace_dir,
+            commands::check_docker_status,
+            commands::launch_docker,
+            commands::check_port_availability,
+            commands::recommend_port,
+            commands::generate_passwords,
+            commands::get_dashboard_snapshot,
+            commands::setup_new_workspace,
+            commands::adopt_workspace,
+            commands::reset_workspace_selection,
+            commands::start_stack,
+            commands::stop_stack,
+            commands::restart_stack,
+            commands::apply_port_fix,
+            commands::restore_env_backup,
+        ])
+        .run(tauri::generate_context!())
+        .expect("erreur lors du lancement de l'application Ianseo Docker");
+}

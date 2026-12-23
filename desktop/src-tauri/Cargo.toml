@@ -1,0 +1,32 @@
+[package]
+name = "ianseo-docker-desktop"
+version = "0.1.0"
+description = "Application de bureau visuelle pour déployer et gérer Ianseo via Docker Compose"
+authors = ["Imerpg"]
+license = "GPL-3.0"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "ianseo_docker_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+hex = "0.4"
+if-addrs = "0.13"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
