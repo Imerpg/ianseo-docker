@@ -10,6 +10,7 @@
     onLaunchDocker?: () => void;
     onSwitchPort?: (port: number) => void;
     onRestoreBackup?: () => void;
+    onOpenLogs?: () => void;
   }
 
   let {
@@ -20,6 +21,7 @@
     onLaunchDocker,
     onSwitchPort,
     onRestoreBackup,
+    onOpenLogs,
   }: Props = $props();
 
   let copied = $state(false);
@@ -89,6 +91,15 @@
       <button type="button" class="btn btn-primary" disabled={busy} onclick={onRestoreBackup}>
         Restaurer la configuration précédente
       </button>
+    {:else if error.remediation === "openLogs" && onOpenLogs}
+      <button type="button" class="btn btn-primary" onclick={onOpenLogs}>
+        Ouvrir les journaux
+      </button>
+      {#if onRetry}
+        <button type="button" class="btn btn-secondary" disabled={busy} onclick={onRetry}>
+          Réessayer
+        </button>
+      {/if}
     {:else if onRetry}
       <button type="button" class="btn btn-primary" disabled={busy} onclick={onRetry}>
         Réessayer

@@ -26,9 +26,12 @@
     snapshot: DashboardSnapshot;
     onRefresh: () => Promise<void>;
     onSwitchWorkspace: () => Promise<void>;
+    onOpenLogs: () => void;
+    onOpenSecuritySettings: () => void;
   }
 
-  let { snapshot, onRefresh, onSwitchWorkspace }: Props = $props();
+  let { snapshot, onRefresh, onSwitchWorkspace, onOpenLogs, onOpenSecuritySettings }: Props =
+    $props();
 
   let localBusy = $state(false);
   let actionError = $state<AppError | null>(null);
@@ -173,11 +176,17 @@
     <strong>Attention sécurité :</strong> cette installation utilise encore les mots de passe par
     défaut tout en étant ouverte sur le réseau local. Pensez à personnaliser vos mots de passe avant
     une compétition sur un réseau partagé.
+    <button type="button" class="btn-link" onclick={onOpenSecuritySettings}>
+      Sécuriser les mots de passe →
+    </button>
   </div>
 {:else if snapshot.securityWarnings.usesDefaultMysqlPassword || snapshot.securityWarnings.usesDefaultRootPassword}
   <div class="alert-info" style="margin-bottom: 16px;">
     <strong>Information :</strong> cette installation importée utilise encore un mot de passe MySQL
     par défaut.
+    <button type="button" class="btn-link" onclick={onOpenSecuritySettings}>
+      Personnaliser dans les réglages →
+    </button>
   </div>
 {/if}
 
@@ -191,6 +200,7 @@
       onLaunchDocker={handleLaunchDocker}
       onSwitchPort={(port) => runAction(() => applyPortFix(port))}
       onRestoreBackup={() => runAction(restoreEnvBackup)}
+      onOpenLogs={onOpenLogs}
     />
   </div>
 {/if}
