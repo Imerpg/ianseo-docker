@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import type {
+  BackupOverview,
   CustomModuleInfo,
   DashboardSnapshot,
   DockerDiagnostics,
@@ -11,6 +12,9 @@ import type {
   LogEntry,
   PortCheckResult,
   ProgressEvent,
+  ResetMode,
+  ResetOutcome,
+  SqlExportResult,
   WorkspaceInspection,
 } from "./types";
 
@@ -140,6 +144,60 @@ export async function exportDiagnosticReport(
   });
 }
 
+export async function toggleOfflineMode(offline: boolean): Promise<DashboardSnapshot> {
+  return invoke<DashboardSnapshot>("toggle_offline_mode", { offline });
+}
+
+export async function updateIanseoNow(force: boolean): Promise<DashboardSnapshot> {
+  return invoke<DashboardSnapshot>("update_ianseo_now", { force });
+}
+
+export async function rebuildServerStack(syncBundledFiles: boolean): Promise<DashboardSnapshot> {
+  return invoke<DashboardSnapshot>("rebuild_server_stack", { syncBundledFiles });
+}
+
+export async function reinstallIanseoVersion(
+  version: string,
+  freezeVersion: boolean,
+): Promise<DashboardSnapshot> {
+  return invoke<DashboardSnapshot>("reinstall_ianseo_version", { version, freezeVersion });
+}
+
+export async function getBackupOverview(): Promise<BackupOverview> {
+  return invoke<BackupOverview>("get_backup_overview");
+}
+
+export async function runCompetitionExport(force: boolean): Promise<BackupOverview> {
+  return invoke<BackupOverview>("run_competition_export", { force });
+}
+
+export async function importCompetitionFile(sourcePath: string): Promise<BackupOverview> {
+  return invoke<BackupOverview>("import_competition_file", { sourcePath });
+}
+
+export async function restoreCompetitionSnapshot(
+  category: string,
+  fileName: string,
+): Promise<BackupOverview> {
+  return invoke<BackupOverview>("restore_competition_snapshot", { category, fileName });
+}
+
+export async function exportSqlDump(targetPath: string): Promise<SqlExportResult> {
+  return invoke<SqlExportResult>("export_sql_dump", { targetPath });
+}
+
+export async function restoreSqlDump(sourcePath: string): Promise<DashboardSnapshot> {
+  return invoke<DashboardSnapshot>("restore_sql_dump", { sourcePath });
+}
+
+export async function resetStack(
+  mode: ResetMode,
+  backupBefore: boolean,
+  confirmationText: string,
+): Promise<ResetOutcome> {
+  return invoke<ResetOutcome>("reset_stack", { mode, backupBefore, confirmationText });
+}
+
 export async function onStackProgress(
   handler: (event: ProgressEvent) => void,
 ): Promise<UnlistenFn> {
@@ -155,6 +213,35 @@ export async function pickFolder(title: string): Promise<string | null> {
     directory: true,
     multiple: false,
     title,
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickIanseoFile(): Promise<string | null> {
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: "Sélectionner un fichier de compétition (.ianseo)",
+    filters: [{ name: "Compétition Ianseo", extensions: ["ianseo"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickSqlOpenFile(): Promise<string | null> {
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: "Sélectionner une sauvegarde SQL complète (.sql)",
+    filters: [{ name: "Sauvegarde SQL", extensions: ["sql"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickSqlSavePath(defaultName: string): Promise<string | null> {
+  const selected = await save({
+    title: "Enregistrer la sauvegarde complète de la base (.sql)",
+    defaultPath: defaultName,
+    filters: [{ name: "Sauvegarde SQL", extensions: ["sql"] }],
   });
   return typeof selected === "string" ? selected : null;
 }
