@@ -26,7 +26,35 @@
 
 ---
 
-## Démarrage rapide
+## Application de bureau _(recommandé — sans terminal)_
+
+Une application visuelle **Ianseo Docker** (Windows 10/11, macOS, Ubuntu/Debian) couvre l’ensemble du cycle de vie d’Ianseo sans aucune commande :
+
+- **Assistant de premier lancement** : vérification de Docker, choix du port libre, accès réseau local (tablettes/arbitres + QR code) et génération automatique de mots de passe forts.
+- **Migration transparente** : possibilité d’ouvrir un dossier `ianseo-docker` existant en conservant intégralement vos compétitions, réglages `.env` et volumes Docker.
+- **Gestion quotidienne** : Démarrer, Arrêter, Redémarrer, Ouvrir Ianseo, Mise à jour avec progression en direct et mode hors-ligne, Sauvegardes `.ianseo` + SQL complet, Journaux filtrables/exportables, Réglages `.env` & Modules Custom, et Réinitialisation avec double confirmation.
+
+### Télécharger l’installeur
+Rendez-vous sur la page **[GitHub Releases](https://github.com/Imerpg/ianseo-docker/releases)** :
+- **Windows 10 / 11** : fichier `*-setup.exe` (recommandé) ou `.msi`
+- **macOS** : fichier `.dmg` (`aarch64` pour Apple Silicon M1–M4, `x64` pour Intel)
+- **Ubuntu / Debian** : paquet `.deb` (double-clic pour installer) ou `.AppImage`
+
+<details>
+<summary>Premier lancement (Windows SmartScreen / macOS Gatekeeper) et retour en arrière</summary>
+
+- **Windows SmartScreen** *(tant que la signature SignPath OSS n’est pas encore active)* : cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
+- **macOS** *(si la version n’est pas notarisée Apple)* : ouvrez **Réglages Système → Confidentialité et sécurité** puis cliquez sur **Ouvrir quand même**.
+- **Retour en arrière (rollback)** : réinstallez simplement une version antérieure depuis [GitHub Releases](https://github.com/Imerpg/ianseo-docker/releases) — vos réglages `.env`, vos volumes Docker et `./backups/` restent intacts. Pour les fichiers serveur, l’onglet **Mise à jour** permet de restaurer un instantané `.app-backup/` en un clic.
+- **Compiler depuis les sources / publier une release** : voir [`desktop/RELEASE.md`](desktop/RELEASE.md).
+
+</details>
+
+---
+
+## Démarrage rapide _(ligne de commande)_
+
+Toutes les commandes Docker Compose ci-dessous restent 100 % compatibles avec l’application de bureau.
 
 ### 1. Récupérer le dépôt
 

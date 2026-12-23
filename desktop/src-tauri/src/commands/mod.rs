@@ -28,9 +28,9 @@ use crate::network::{
 };
 use crate::state::{compute_lifecycle_state, AppRuntimeState, DashboardSnapshot};
 use crate::workspace::{
-    default_workspace_dir, deploy_embedded_stack, inspect_workspace, preferences_file_path,
-    resolve_backup_dir, resolve_compose_project_name, save_preferences_to,
-    validate_existing_workspace, WorkspaceInspection,
+    default_workspace_dir, deploy_embedded_stack, inspect_workspace, list_stack_backups,
+    preferences_file_path, resolve_backup_dir, resolve_compose_project_name, restore_stack_backup,
+    save_preferences_to, validate_existing_workspace, StackBackupEntry, WorkspaceInspection,
 };
 
 pub const PROGRESS_EVENT_NAME: &str = "stack-progress";
@@ -1746,6 +1746,245 @@ pub async fn reset_stack(
                 safety_backup_note,
                 archived_competitions_dir,
             })
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+pub const GITHUB_RELEASES_URL: &str = "https://github.com/Imerpg/ianseo-docker/releases";
+pub const UPDATER_ENDPOINT_URL: &str =
+    "https://github.com/Imerpg/ianseo-docker/releases/latest/download/latest.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    pub status: String,
+    pub current_version: String,
+    pub available_version: Option<String>,
+    pub notes: Option<String>,
+    pub releases_url: String,
+}
+
+#[tauri::command]
+pub fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// Check GitHub Releases for a signed desktop application update (silently skipped when
+/// `TAURI_UPDATER_PUBKEY` was not configured at build time or when offline).
+#[tauri::command]
+pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateInfo, AppError> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let pubkey = option_env!("TAURI_UPDATER_PUBKEY").unwrap_or("").trim();
+
+    if pubkey.is_empty() {
+        return Ok(AppUpdateInfo {
+            status: "unconfigured".to_string(),
+            current_version,
+            available_version: None,
+            notes: None,
+            releases_url: GITHUB_RELEASES_URL.to_string(),
+        });
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_updater::UpdaterExt;
+
+        let endpoint = UPDATER_ENDPOINT_URL.parse().map_err(|e| {
+            AppError::workspace(format!("URL de mise à jour invalide : {e}"))
+        })?;
+        let builder = app
+            .updater_builder()
+            .pubkey(pubkey)
+            .endpoints(vec![endpoint])
+            .map_err(|e| AppError::workspace(format!("Configuration de mise à jour invalide : {e}")))?;
+
+        let updater = builder
+            .build()
+            .map_err(|e| AppError::workspace(format!("Initialisation du module de mise à jour impossible : {e}")))?;
+
+        match updater.check().await {
+            Ok(Some(update)) => Ok(AppUpdateInfo {
+                status: "available".to_string(),
+                current_version,
+                available_version: Some(update.version),
+                notes: update.body,
+                releases_url: GITHUB_RELEASES_URL.to_string(),
+            }),
+            Ok(None) => Ok(AppUpdateInfo {
+                status: "upToDate".to_string(),
+                current_version,
+                available_version: None,
+                notes: None,
+                releases_url: GITHUB_RELEASES_URL.to_string(),
+            }),
+            Err(_) => Ok(AppUpdateInfo {
+                status: "offline".to_string(),
+                current_version,
+                available_version: None,
+                notes: None,
+                releases_url: GITHUB_RELEASES_URL.to_string(),
+            }),
+        }
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = app;
+        Ok(AppUpdateInfo {
+            status: "unconfigured".to_string(),
+            current_version,
+            available_version: None,
+            notes: None,
+            releases_url: GITHUB_RELEASES_URL.to_string(),
+        })
+    }
+}
+
+/// Download, cryptographically verify (Ed25519), install the desktop update, and restart the app.
+/// Never stops running Docker containers.
+#[tauri::command]
+pub async fn install_app_update(app: AppHandle) -> Result<(), AppError> {
+    let pubkey = option_env!("TAURI_UPDATER_PUBKEY").unwrap_or("").trim();
+    if pubkey.is_empty() {
+        return Err(AppError::validation(
+            "La mise à jour automatique n'est pas configurée dans cette compilation. Téléchargez la nouvelle version depuis GitHub Releases.",
+        ));
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_updater::UpdaterExt;
+
+        let endpoint = UPDATER_ENDPOINT_URL.parse().map_err(|e| {
+            AppError::workspace(format!("URL de mise à jour invalide : {e}"))
+        })?;
+        let updater = app
+            .updater_builder()
+            .pubkey(pubkey)
+            .endpoints(vec![endpoint])
+            .map_err(|e| AppError::workspace(format!("Configuration updater invalide : {e}")))?
+            .build()
+            .map_err(|e| AppError::workspace(format!("Initialisation updater impossible : {e}")))?;
+
+        let Some(update) = updater.check().await.map_err(|e| {
+            AppError::workspace(format!(
+                "Impossible de vérifier la mise à jour sur GitHub : {e}"
+            ))
+        })?
+        else {
+            return Ok(());
+        };
+
+        let app_clone = app.clone();
+        let mut downloaded_total: u64 = 0;
+        update
+            .download_and_install(
+                move |chunk_length, total| {
+                    downloaded_total = downloaded_total.saturating_add(chunk_length as u64);
+                    let pct = total
+                        .filter(|&t| t > 0)
+                        .map(|t| ((downloaded_total as f64 / t as f64) * 90.0).min(95.0) as u8)
+                        .unwrap_or(50);
+                    emit_progress(
+                        &app_clone,
+                        ProgressEvent {
+                            operation: "app-update".to_string(),
+                            step_index: 3,
+                            total_steps: 5,
+                            percent: pct,
+                            label: "Téléchargement et vérification cryptographique de la mise à jour…"
+                                .to_string(),
+                            detail_line: None,
+                        },
+                    );
+                },
+                || {},
+            )
+            .await
+            .map_err(|e| {
+                AppError::workspace(format!(
+                    "Échec du téléchargement ou de la vérification de la mise à jour : {e}"
+                ))
+            })?;
+
+        app.restart();
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = app;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn get_stack_backups(
+    state: State<'_, AppRuntimeState>,
+) -> Result<Vec<StackBackupEntry>, AppError> {
+    let ws = resolve_workspace_path(&state).await?;
+    Ok(list_stack_backups(&ws))
+}
+
+/// Roll back `Dockerfile`, `docker-compose.yml`, and `web/*` from a previous `.app-backup/`
+/// snapshot and rebuild/restart the stack without touching `.env`, volumes, or `./backups/`.
+#[tauri::command]
+pub async fn rollback_server_stack(
+    backup_name: String,
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    let _guard = state
+        .try_begin_operation("rebuild", "Retour arrière de l'environnement serveur")
+        .await?;
+
+    let result: Result<(), AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let docker_bin = ensure_docker_ready(&state).await?;
+        let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+        let secrets = settings.secret_values();
+
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "rebuild".to_string(),
+                step_index: 1,
+                total_steps: 5,
+                percent: 15,
+                label: "Restauration des anciens fichiers serveur…".to_string(),
+                detail_line: None,
+            },
+        );
+        restore_stack_backup(&ws, &backup_name).map_err(AppError::workspace)?;
+
+        let fallback_port = find_first_free_port(&settings.web_bind_address, 8080);
+        let app_clone = app.clone();
+        run_compose_watching_web_logs(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &["up", "-d", "--build", "--wait", "--wait-timeout", "480"],
+                operation: "rebuild",
+                configured_port: Some(settings.web_port),
+                fallback_port: Some(fallback_port),
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_clone, ev),
+        )
+        .await?;
+
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            state.finish_operation(None).await;
+            Ok(build_dashboard_snapshot(&state).await)
         }
         Err(err) => {
             state.finish_operation(Some(err.clone())).await;

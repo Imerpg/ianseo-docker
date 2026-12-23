@@ -300,6 +300,87 @@ pub fn validate_existing_workspace(
     Ok(inspection)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StackBackupEntry {
+    pub name: String,
+    pub path: String,
+    pub file_count: usize,
+}
+
+/// List timestamped stack backups created inside `<workspace>/.app-backup/` before stack upgrades.
+pub fn list_stack_backups(workspace_dir: &Path) -> Vec<StackBackupEntry> {
+    let backup_root = workspace_dir.join(".app-backup");
+    let Ok(entries) = fs::read_dir(backup_root) else {
+        return Vec::new();
+    };
+    let mut list = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let file_count = STACK_FILES
+            .iter()
+            .filter(|rel| path.join(rel).is_file())
+            .count();
+        if file_count > 0 {
+            list.push(StackBackupEntry {
+                name,
+                path: path.display().to_string(),
+                file_count,
+            });
+        }
+    }
+    list.sort_by(|a, b| b.name.cmp(&a.name));
+    list
+}
+
+/// Restore a previous set of stack files from `<workspace>/.app-backup/<backup_name>/`.
+/// Never modifies `.env` or `backups/`.
+pub fn restore_stack_backup(workspace_dir: &Path, backup_name: &str) -> Result<usize, String> {
+    if backup_name.trim().is_empty()
+        || backup_name.contains('/')
+        || backup_name.contains('\\')
+        || backup_name.contains("..")
+    {
+        return Err("Nom de sauvegarde serveur invalide.".to_string());
+    }
+    let src_dir = workspace_dir.join(".app-backup").join(backup_name);
+    if !src_dir.is_dir() {
+        return Err("La sauvegarde serveur demandée est introuvable.".to_string());
+    }
+
+    let mut restored = 0usize;
+    for rel in STACK_FILES {
+        let src = src_dir.join(rel);
+        if !src.is_file() {
+            continue;
+        }
+        let dst = workspace_dir.join(rel);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Impossible de créer le dossier {} : {e}", parent.display()))?;
+        }
+        let bytes = fs::read(&src)
+            .map_err(|e| format!("Impossible de lire le fichier sauvegardé {rel} : {e}"))?;
+        fs::write(&dst, bytes).map_err(|e| format!("Impossible de restaurer {rel} : {e}"))?;
+
+        #[cfg(unix)]
+        if rel.ends_with(".sh") {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o755));
+        }
+        restored += 1;
+    }
+
+    if restored == 0 {
+        return Err("Aucun fichier serveur valide trouvé dans cette sauvegarde.".to_string());
+    }
+    Ok(restored)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,5 +473,25 @@ mod tests {
         save_preferences_to(&prefs_path, &prefs).unwrap();
         let loaded = load_preferences_from(&prefs_path);
         assert_eq!(loaded, prefs);
+    }
+
+    #[test]
+    fn stack_backup_list_and_restore_rolls_back_cleanly() {
+        let embedded = TempDir::new().unwrap();
+        let target = TempDir::new().unwrap();
+        make_fake_embedded_stack(embedded.path(), "v1");
+        deploy_embedded_stack(embedded.path(), target.path()).unwrap();
+
+        make_fake_embedded_stack(embedded.path(), "v2");
+        deploy_embedded_stack(embedded.path(), target.path()).unwrap();
+
+        let backups = list_stack_backups(target.path());
+        assert_eq!(backups.len(), 1);
+        assert!(restore_stack_backup(target.path(), "../evil").is_err());
+
+        let count = restore_stack_backup(target.path(), &backups[0].name).unwrap();
+        assert_eq!(count, STACK_FILES.len());
+        let dockerfile = fs::read_to_string(target.path().join("Dockerfile")).unwrap();
+        assert!(dockerfile.contains("v1"));
     }
 }

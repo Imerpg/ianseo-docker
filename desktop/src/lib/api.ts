@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import type {
+  AppUpdateInfo,
   BackupOverview,
   CustomModuleInfo,
   DashboardSnapshot,
@@ -15,6 +16,7 @@ import type {
   ResetMode,
   ResetOutcome,
   SqlExportResult,
+  StackBackupEntry,
   WorkspaceInspection,
 } from "./types";
 
@@ -196,6 +198,26 @@ export async function resetStack(
   confirmationText: string,
 ): Promise<ResetOutcome> {
   return invoke<ResetOutcome>("reset_stack", { mode, backupBefore, confirmationText });
+}
+
+export async function getAppVersion(): Promise<string> {
+  return invoke<string>("get_app_version");
+}
+
+export async function checkAppUpdate(): Promise<AppUpdateInfo> {
+  return invoke<AppUpdateInfo>("check_app_update");
+}
+
+export async function installAppUpdate(): Promise<void> {
+  return invoke<void>("install_app_update");
+}
+
+export async function getStackBackups(): Promise<StackBackupEntry[]> {
+  return invoke<StackBackupEntry[]>("get_stack_backups");
+}
+
+export async function rollbackServerStack(backupName: string): Promise<DashboardSnapshot> {
+  return invoke<DashboardSnapshot>("rollback_server_stack", { backupName });
 }
 
 export async function onStackProgress(

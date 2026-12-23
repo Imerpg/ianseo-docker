@@ -1,17 +1,24 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import {
+    checkAppUpdate,
+    getStackBackups,
+    installAppUpdate,
     onStackProgress,
+    openExternalUrl,
     rebuildServerStack,
     reinstallIanseoVersion,
+    rollbackServerStack,
     toggleOfflineMode,
     updateIanseoNow,
   } from "../lib/api";
   import {
     normalizeAppError,
     type AppError,
+    type AppUpdateInfo,
     type DashboardSnapshot,
     type ProgressEvent,
+    type StackBackupEntry,
   } from "../lib/types";
   import ErrorCard from "./ErrorCard.svelte";
 
@@ -26,6 +33,9 @@
   let forceUpdate = $state(false);
   let targetVersion = $state(untrack(() => snapshot.settings.ianseoVersion));
   let freezeTargetVersion = $state(true);
+  let appUpdate = $state<AppUpdateInfo | null>(null);
+  let checkingAppUpdate = $state(false);
+  let stackBackups = $state<StackBackupEntry[]>([]);
 
   let busy = $state(false);
   let error = $state<AppError | null>(null);
@@ -37,13 +47,51 @@
   const dockerUnavailable = $derived(snapshot.lifecycle === "dockerUnavailable");
   const isBusy = $derived(busy || snapshot.activeOperation !== null);
 
+  async function refreshStackBackups() {
+    try {
+      stackBackups = await getStackBackups();
+    } catch {
+      stackBackups = [];
+    }
+  }
+
+  async function handleCheckAppUpdate() {
+    checkingAppUpdate = true;
+    error = null;
+    try {
+      appUpdate = await checkAppUpdate();
+    } catch (e) {
+      error = normalizeAppError(e);
+    } finally {
+      checkingAppUpdate = false;
+    }
+  }
+
+  async function handleInstallAppUpdate() {
+    busy = true;
+    error = null;
+    progress = null;
+    try {
+      await installAppUpdate();
+    } catch (e) {
+      error = normalizeAppError(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   onMount(() => {
     let unlisten: (() => void) | undefined;
+    refreshStackBackups();
+    if (snapshot.settings.ianseoAutoUpdate) {
+      handleCheckAppUpdate();
+    }
     onStackProgress((ev) => {
       if (
         ev.operation === "update" ||
         ev.operation === "rebuild" ||
-        ev.operation === "reinstall-version"
+        ev.operation === "reinstall-version" ||
+        ev.operation === "app-update"
       ) {
         progress = ev;
         if (ev.detailLine) {
@@ -69,6 +117,7 @@
     try {
       const next = await action();
       onUpdated(next);
+      await refreshStackBackups();
       successMessage = doneMessage;
     } catch (e) {
       error = normalizeAppError(e);
@@ -283,4 +332,92 @@
       Installer la version {targetVersion.trim() || "…"}
     </button>
   </div>
+</section>
+
+<!-- Card 5: Desktop app updates & stack rollback -->
+<section class="card stack-gap">
+  <h3 style="margin-bottom: 6px;">Application de bureau & retour en arrière</h3>
+  <p class="field__hint" style="margin-bottom: 12px;">
+    La mise à jour de cette application de bureau ne coupe jamais vos compétitions ni vos
+    conteneurs en cours.
+  </p>
+
+  <div class="actions-row" style="margin-bottom: 12px;">
+    <button
+      type="button"
+      class="btn btn-secondary"
+      disabled={checkingAppUpdate || isBusy}
+      onclick={handleCheckAppUpdate}
+    >
+      {checkingAppUpdate ? "Vérification…" : "Vérifier les mises à jour de l’application"}
+    </button>
+
+    {#if appUpdate?.status === "available" && appUpdate.availableVersion}
+      <button
+        type="button"
+        class="btn btn-primary"
+        disabled={isBusy}
+        onclick={handleInstallAppUpdate}
+      >
+        Installer la version {appUpdate.availableVersion}
+      </button>
+    {/if}
+
+    <button
+      type="button"
+      class="btn btn-link"
+      onclick={() =>
+        openExternalUrl(
+          appUpdate?.releasesUrl ?? "https://github.com/Imerpg/ianseo-docker/releases",
+        )}
+    >
+      Voir toutes les versions sur GitHub ↗
+    </button>
+  </div>
+
+  {#if appUpdate}
+    <p class="field__hint">
+      {#if appUpdate.status === "available"}
+        Nouvelle version disponible : <strong>{appUpdate.availableVersion}</strong> (actuelle :
+        {appUpdate.currentVersion}).
+      {:else if appUpdate.status === "upToDate"}
+        ✓ Vous disposez déjà de la dernière version ({appUpdate.currentVersion}).
+      {:else if appUpdate.status === "offline"}
+        Impossible de joindre GitHub pour vérifier les mises à jour (mode hors-ligne).
+      {:else}
+        Version installée : <strong class="mono">v{appUpdate.currentVersion}</strong>.
+      {/if}
+    </p>
+  {/if}
+
+  {#if stackBackups.length > 0}
+    <div style="margin-top: 16px;">
+      <h4 style="margin-bottom: 8px;">Retour en arrière des fichiers serveur (.app-backup/)</h4>
+      <div class="file-list">
+        {#each stackBackups as bkp}
+          <div class="file-row">
+            <div>
+              <strong class="mono">{bkp.name}</strong>
+              <span class="field__hint" style="margin-left: 8px;">
+                ({bkp.fileCount} fichier(s) sauvegardé(s))
+              </span>
+            </div>
+            <button
+              type="button"
+              class="btn btn-secondary"
+              style="padding: 5px 10px; font-size: 0.82rem;"
+              disabled={isBusy || dockerUnavailable}
+              onclick={() =>
+                runOp(
+                  () => rollbackServerStack(bkp.name),
+                  `Fichiers serveur restaurés depuis ${bkp.name} et serveur reconstruit.`,
+                )}
+            >
+              Restaurer cette version
+            </button>
+          </div>
+        {/each}
+      </div>
+    </div>
+  {/if}
 </section>
