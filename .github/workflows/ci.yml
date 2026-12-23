@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    name: Lint (ShellCheck, Hadolint, Compose)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run ShellCheck on web_prep.sh
+        run: shellcheck web/web_prep.sh
+
+      - name: Run Hadolint on Dockerfile
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: warning
+
+      - name: Validate docker-compose.yml (without .env — defaults)
+        run: docker compose config -q
+
+      - name: Validate docker-compose.yml (with .env.example)
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          rm -f .env
+
+  smoke-test:
+    name: Build & End-to-End Smoke Test
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start stack with default settings and wait for healthy
+        run: docker compose up -d --build --wait --wait-timeout 300
+
+      - name: Verify HTTP endpoints
+        run: |
+          # Root URL redirects to /ianseo/
+          root_code=$(curl -sS -o /dev/null -w "%{http_code}" http://localhost/)
+          echo "GET / -> HTTP ${root_code}"
+          test "$root_code" -eq 302
+
+          # Ianseo responds successfully
+          app_code=$(curl -sS -L -o /dev/null -w "%{http_code}" http://localhost/ianseo/)
+          echo "GET /ianseo/ -> HTTP ${app_code}"
+          test "$app_code" -eq 200
+
+          # phpinfo.php is NOT exposed
+          phpinfo_code=$(curl -sS -o /dev/null -w "%{http_code}" http://localhost/phpinfo.php)
+          echo "GET /phpinfo.php -> HTTP ${phpinfo_code}"
+          test "$phpinfo_code" -eq 404
+
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down stack
+        if: always()
+        run: docker compose down -v
