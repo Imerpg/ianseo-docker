@@ -4,12 +4,14 @@ services:
       context: .
     environment:
       IANSEO_VERSION: ${IANSEO_VERSION:-20250210}
+      IANSEO_ZIP_SHA256: ${IANSEO_ZIP_SHA256:-}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-ianseo}
       MYSQL_USER: ${MYSQL_USER:-ianseo}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-ianseo}
       DB_HOST: ${DB_HOST:-db}
       MYSQL_SSL_SKIP: ${MYSQL_SSL_SKIP:-1}
       IANSEO_URL: ${IANSEO_URL:-http://localhost/ianseo/Update/index-action.php}
+      IANSEO_AUTO_UPDATE: ${IANSEO_AUTO_UPDATE:-1}
       IANSEO_UPDATE_USER: ${IANSEO_UPDATE_USER:-}
       IANSEO_UPDATE_PASS: ${IANSEO_UPDATE_PASS:-}
       IANSEO_UPDATE_FORCE: ${IANSEO_UPDATE_FORCE:-0}
@@ -25,12 +27,17 @@ services:
       db:
         condition: service_healthy
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
-      test: ["CMD", "curl", "-fs", "-o", "/dev/null", "http://localhost/ianseo/"]
+      test: ["CMD-SHELL", "test -f /tmp/ianseo.ready && curl -fs -o /dev/null http://localhost/ianseo/"]
       interval: 15s
       timeout: 5s
-      retries: 5
-      start_period: 120s
+      retries: 10
+      start_period: 180s
 
   db:
     image: mysql:9.7
@@ -44,6 +51,13 @@ services:
     networks:
       - ianseo_net
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysqladmin ping -h localhost -u\"$$MYSQL_USER\" --silent"]
       interval: 5s
@@ -54,6 +68,10 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
       - --max-allowed-packet=64M
+      - --innodb-buffer-pool-size=256M
+      - --binlog-expire-logs-seconds=604800
+      - --slow-query-log=1
+      - --long-query-time=1
 
 networks:
   ianseo_net:
