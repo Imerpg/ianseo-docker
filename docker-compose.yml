@@ -1,51 +1,64 @@
 services:
-    web:
-        build:
-            context: .
-            args:
-                - IANSEO_VERSION=${IANSEO_VERSION}
-        environment:
-            - IANSEO_VERSION=${IANSEO_VERSION}
-            - MYSQL_DATABASE=${MYSQL_DATABASE}
-            - MYSQL_USER=${MYSQL_USER}
-            - MYSQL_PASSWORD=${MYSQL_PASSWORD}
-            - DB_HOST=db
-        ports:
-            - "${WEB_PORT}:80"
-        volumes:
-            - web_volume:/var/www/html/
-        depends_on:
-            db:
-                condition: service_healthy
-        restart: unless-stopped
-        healthcheck:
-            test: ["CMD", "curl", "-fs", "http://localhost/ianseo/ || exit 1"]
-            interval: 30s
-            timeout: 5s
-            retries: 3
-            start_period: 60s
+  web:
+    build:
+      context: .
+    environment:
+      IANSEO_VERSION: ${IANSEO_VERSION:-20250210}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-ianseo}
+      MYSQL_USER: ${MYSQL_USER:-ianseo}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-ianseo}
+      DB_HOST: ${DB_HOST:-db}
+      MYSQL_SSL_SKIP: ${MYSQL_SSL_SKIP:-1}
+      IANSEO_URL: ${IANSEO_URL:-http://localhost/ianseo/Update/index-action.php}
+      IANSEO_UPDATE_USER: ${IANSEO_UPDATE_USER:-}
+      IANSEO_UPDATE_PASS: ${IANSEO_UPDATE_PASS:-}
+      IANSEO_UPDATE_FORCE: ${IANSEO_UPDATE_FORCE:-0}
+      IANSEO_MODULES: ${IANSEO_MODULES:-none}
+      IANSEO_MODULES_LANG: ${IANSEO_MODULES_LANG:-fr}
+    ports:
+      - "${WEB_BIND_ADDRESS:-0.0.0.0}:${WEB_PORT:-80}:80"
+    volumes:
+      - web_volume:/var/www/html/
+    networks:
+      - ianseo_net
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "-o", "/dev/null", "http://localhost/ianseo/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
 
-    db:
-        image: mysql:lts
-        environment:
-            MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-            MYSQL_DATABASE: ${MYSQL_DATABASE}
-            MYSQL_USER: ${MYSQL_USER}
-            MYSQL_PASSWORD: ${MYSQL_PASSWORD}
-        volumes:
-            - db_volume:/var/lib/mysql
-            - ./db_init:/docker-entrypoint-initdb.d/
-        restart: unless-stopped
-        healthcheck:
-            test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
-            interval: 5s
-            timeout: 3s
-            retries: 10
-            start_period: 30s
-        command:
-            - --character-set-server=utf8mb4
-            - --collation-server=utf8mb4_unicode_ci
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-ianseo_root}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-ianseo}
+      MYSQL_USER: ${MYSQL_USER:-ianseo}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-ianseo}
+    volumes:
+      - db_volume:/var/lib/mysql
+    networks:
+      - ianseo_net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysqladmin ping -h localhost -u\"$$MYSQL_USER\" --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max-allowed-packet=32M
+
+networks:
+  ianseo_net:
+    driver: bridge
 
 volumes:
-    db_volume:
-    web_volume:
+  db_volume:
+  web_volume:
