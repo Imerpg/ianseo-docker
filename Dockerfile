@@ -1,56 +1,38 @@
-FROM php:8.5-apache
+FROM php:8.3-apache-bookworm
 
-# Set IANSEO_VERSION as a build argument and environment variable
-ARG IANSEO_VERSION
-ENV IANSEO_VERSION=$IANSEO_VERSION
-# ---------------------------------------------------------------
+COPY --from=mlocati/php-extension-installer:2 /usr/bin/install-php-extensions /usr/local/bin/
 
-# Install dependencies and clean up apt cache to reduce image size
-RUN apt-get update && apt-get install -y \
-    # Basic tools
+# Install runtime dependencies and clean apt cache
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     curl \
     jq \
-    dos2unix \
-    # client MySQL for command line
     default-mysql-client \
-    # lib php
-    libicu-dev \
-    libmagickwand-dev \
-    libpng-dev \
-    libjpeg-dev \
-    libfreetype6-dev \
-    libxml2-dev \
-    libzip-dev \
-    libonig-dev \
-    --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
-# ------------------------------------------------------------------
 
-# Install extensions PHP (intl, gd, mysqli, pdo_mysql, zip, gettext)
-RUN docker-php-ext-configure gd --with-freetype --with-jpeg \
-    && docker-php-ext-install -j$(nproc) \
+# Install required PHP extensions (including Imagick & OPcache) without keeping -dev packages
+RUN install-php-extensions \
     intl \
     gd \
     mysqli \
     pdo_mysql \
     zip \
-    gettext
-# ------------------------------------------------------------------
+    gettext \
+    imagick \
+    opcache
 
-# Install Imagick (PECL)
-RUN pecl install imagick \
-    && docker-php-ext-enable imagick
-# ----------------------
+# Use PHP production baseline + Ianseo overrides
+RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
+COPY web/php.ini /usr/local/etc/php/conf.d/99-ianseo.ini
 
-# Drop in an assortment of configuration information and the ianseo files
-COPY web/ianseo.conf /etc/apache2/conf-available/
-COPY web/php.ini /usr/local/etc/php/
-COPY web/phpinfo.php /tmp
-# -----------------------------------------------------------------------
+# Configure Apache (enable headers module and load config after security.conf)
+COPY web/ianseo.conf /etc/apache2/conf-available/z-ianseo.conf
+RUN a2enmod headers && a2enconf z-ianseo
 
-    
+# Entrypoint script
 COPY web/web_prep.sh /usr/local/bin/web_prep.sh
-RUN dos2unix /usr/local/bin/web_prep.sh && chmod +x /usr/local/bin/web_prep.sh
+RUN sed -i 's/\r$//' /usr/local/bin/web_prep.sh \
+    && chmod +x /usr/local/bin/web_prep.sh
 
 ENTRYPOINT ["/usr/local/bin/web_prep.sh"]
