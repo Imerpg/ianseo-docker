@@ -179,6 +179,54 @@ export interface GeneratedPasswords {
   mysqlRootPassword: string;
 }
 
+export interface CompetitionSyncRow {
+  code: string;
+  state: string;
+  fileName: string;
+  sizeDisplay: string;
+}
+
+export interface BackupStatusSummary {
+  picturesEnabled: boolean | null;
+  historyKeep: number | null;
+  historyCount: number | null;
+  archivedCount: number | null;
+  overwriteEnabled: boolean | null;
+  competitions: CompetitionSyncRow[];
+}
+
+export interface LocalBackupFile {
+  fileName: string;
+  fullPath: string;
+  sizeBytes: number;
+  modifiedAt: string;
+  category: string;
+}
+
+export interface BackupOverview {
+  backupRoot: string;
+  containerRunning: boolean;
+  liveStatus: BackupStatusSummary | null;
+  competitions: LocalBackupFile[];
+  history: LocalBackupFile[];
+  archived: LocalBackupFile[];
+  sqlBackups: LocalBackupFile[];
+  notice: string | null;
+}
+
+export interface SqlExportResult {
+  path: string;
+  sizeBytes: number;
+}
+
+export type ResetMode = "technical" | "full";
+
+export interface ResetOutcome {
+  snapshot: DashboardSnapshot;
+  safetyBackupNote: string | null;
+  archivedCompetitionsDir: string | null;
+}
+
 export function normalizeAppError(err: unknown): AppError {
   if (err && typeof err === "object" && "title" in err && "message" in err) {
     return err as AppError;

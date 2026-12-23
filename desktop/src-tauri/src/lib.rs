@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod commands;
 pub mod config;
 pub mod docker;
@@ -74,6 +75,17 @@ pub fn run() {
             commands::get_buffered_logs,
             commands::clear_buffered_logs,
             commands::export_diagnostic_report,
+            commands::toggle_offline_mode,
+            commands::update_ianseo_now,
+            commands::rebuild_server_stack,
+            commands::reinstall_ianseo_version,
+            commands::get_backup_overview,
+            commands::run_competition_export,
+            commands::import_competition_file,
+            commands::restore_competition_snapshot,
+            commands::export_sql_dump,
+            commands::restore_sql_dump,
+            commands::reset_stack,
         ])
         .run(tauri::generate_context!())
         .expect("erreur lors du lancement de l'application Ianseo Docker");
