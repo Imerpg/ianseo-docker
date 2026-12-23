@@ -12,8 +12,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Run ShellCheck on web_prep.sh
-        run: shellcheck web/web_prep.sh
+      - name: Run ShellCheck on shell scripts
+        run: shellcheck web/web_prep.sh web/ianseo-backup.sh
+
+      - name: Check PHP syntax of backup engine
+        run: php -l web/ianseo_backup.php
 
       - name: Run Hadolint on Dockerfile
         uses: hadolint/hadolint-action@v3.1.0
@@ -76,19 +79,78 @@ jobs:
           echo "World-writable entries under /var/www/html/ianseo: ${ww_count}"
           test "$ww_count" -eq 0
 
-      - name: Verify idempotent restart
+      - name: Verify competition backup, skip-unchanged, modified re-import, wipe recovery & archive
         run: |
+          wait_healthy() {
+            for i in $(seq 1 60); do
+              status=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q web)")
+              if [ "$status" = "healthy" ]; then
+                return 0
+              fi
+              sleep 3
+            done
+            return 1
+          }
+
+          db_query() {
+            docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" -N "$MYSQL_DATABASE" -e "$1"' _ "$1"
+          }
+
+          # 1. Create a test competition directly in Tournament matching current DBUpdate version
+          db_ver=$(db_query "SELECT ParValue FROM Parameters WHERE ParId='DBUpdate';")
+          db_query "INSERT INTO Tournament (ToType, ToCode, ToName, ToNameShort, ToCommitee, ToComDescr, ToWhere, ToVenue, ToCountry, ToWhenFrom, ToWhenTo, ToPrintLang, ToImgL, ToImgR, ToImgB, ToImgB2, ToBlock, ToTypeName, ToTypeSubRule, ToNumDist, ToNumEnds, ToMaxDistScore, ToMaxFinIndScore, ToMaxFinTeamScore, ToGolds, ToXNine, ToCollation, ToOptions, ToRecCode, ToDbVersion) VALUES (1, 'CITEST01', 'CI Backup Test v1', 'CI v1', 'FR', 'Test Club', 'Paris', 'Gymnase', 'FRA', '2026-06-01', '2026-06-02', 'fr', '', '', '', '', 0, 'Type_FITA', '', 4, 12, 360, 150, 240, '10+X', 'X', '', '', '', '${db_ver}');"
+
+          # 2. Export and verify .ianseo archive, history snapshot, and in-sync status
+          docker compose exec -T web ianseo-backup export
+          test -s backups/competitions/CITEST01.ianseo
+          test -s backups/.sync_state.json
+          ls backups/history/CITEST01_*.ianseo
+          docker compose exec -T web ianseo-backup status | grep -q "CITEST01.*in-sync"
+
+          # Save v1 archive copy for the modified-file re-import test below
+          cp backups/competitions/CITEST01.ianseo /tmp/ci_test_v1.ianseo
+
+          # 3. Verify idempotent restart skips unchanged competition
           docker compose restart web
-          for i in $(seq 1 60); do
-            status=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q web)")
-            if [ "$status" = "healthy" ]; then
-              break
-            fi
-            sleep 3
-          done
-          test "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q web)")" = "healthy"
+          wait_healthy
+          docker compose logs --tail=60 web | grep -q "import summary: imported=0, updated=0, skipped=1, errors=0"
+
+          # 4. Update competition in DB -> export v2 -> replace file with v1 -> restart triggers re-import + pre-import snapshot
+          db_query "UPDATE Tournament SET ToName='CI Backup Test v2' WHERE ToCode='CITEST01';"
+          docker compose exec -T web ianseo-backup export
+          sleep 1
+          cp /tmp/ci_test_v1.ianseo backups/competitions/CITEST01.ianseo
+          docker compose restart web
+          wait_healthy
+          restored_name=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='CITEST01';")
+          echo "Name after modified-file re-import: ${restored_name}"
+          test "$restored_name" = "CI Backup Test v1"
+          ls backups/history/CITEST01_*_pre-import.ianseo
+
+          # 5. Simulate full volume wipe (down -v) while keeping ./backups -> startup auto-imports competition
+          docker compose down -v
+          docker compose up -d --wait --wait-timeout 360
+          recovered_name=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='CITEST01';")
+          echo "Name after full DB wipe recovery: ${recovered_name}"
+          test "$recovered_name" = "CI Backup Test v1"
+
+          # 6. Delete competition in DB -> export archives backup so next restart does not resurrect it
+          db_query "DELETE FROM Tournament WHERE ToCode='CITEST01';"
+          docker compose exec -T web ianseo-backup export
+          test ! -f backups/competitions/CITEST01.ianseo
+          ls backups/archived/CITEST01_deleted_*.ianseo
+          docker compose restart web
+          wait_healthy
+          remaining=$(db_query "SELECT COUNT(*) FROM Tournament WHERE ToCode='CITEST01';")
+          test "$remaining" -eq 0
+          rm -f /tmp/ci_test_v1.ianseo
+
+          # 7. Verify permissions remain hardened after imports
+          ww_count=$(docker compose exec -T web find /var/www/html/ianseo -perm -0002 | wc -l)
+          test "$ww_count" -eq 0
+
           app_code=$(curl -sS -L -o /dev/null -w "%{http_code}" http://localhost/ianseo/)
-          echo "Post-restart GET /ianseo/ -> HTTP ${app_code}"
+          echo "Final GET /ianseo/ -> HTTP ${app_code}"
           test "$app_code" -eq 200
 
       - name: Dump container logs on failure
@@ -97,4 +159,6 @@ jobs:
 
       - name: Tear down stack
         if: always()
-        run: docker compose down -v
+        run: |
+          docker compose down -v
+          rm -rf backups
