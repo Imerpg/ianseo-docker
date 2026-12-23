@@ -80,9 +80,10 @@ jobs:
         shell: bash
         env:
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
         run: |
           if [ "$HAS_SIGNING_KEY" = "true" ]; then
-            printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > desktop/src-tauri/tauri.updater.json
+            node -e 'const fs=require("fs"); fs.writeFileSync("desktop/src-tauri/tauri.updater.json", JSON.stringify({bundle:{createUpdaterArtifacts:true}, plugins:{updater:{pubkey:process.env.TAURI_UPDATER_PUBKEY||""}}}));'
             echo "extra_args=--config src-tauri/tauri.updater.json" >> "$GITHUB_OUTPUT"
           else
             echo "extra_args=" >> "$GITHUB_OUTPUT"

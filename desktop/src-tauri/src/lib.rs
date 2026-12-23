@@ -46,9 +46,15 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init());
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let builder = builder
-        .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build());
+    let builder = {
+        let mut updater_builder = tauri_plugin_updater::Builder::new();
+        if let Some(pubkey) = option_env!("TAURI_UPDATER_PUBKEY").map(str::trim).filter(|k| !k.is_empty()) {
+            updater_builder = updater_builder.pubkey(pubkey);
+        }
+        builder
+            .plugin(tauri_plugin_process::init())
+            .plugin(updater_builder.build())
+    };
 
     builder
         .setup(|app| {
@@ -101,4 +107,24 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("erreur lors du lancement de l'application Ianseo Docker");
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod tests {
+    #[test]
+    fn tauri_conf_contains_valid_updater_plugin_config() {
+        let raw = include_str!("../tauri.conf.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).expect("tauri.conf.json must be valid JSON");
+        let updater_val = parsed
+            .pointer("/plugins/updater")
+            .cloned()
+            .expect("plugins.updater must be present in tauri.conf.json");
+        let cfg: tauri_plugin_updater::Config = serde_json::from_value(updater_val)
+            .expect("plugins.updater must deserialize into tauri_plugin_updater::Config");
+        assert!(
+            !cfg.endpoints.is_empty(),
+            "plugins.updater.endpoints should configure the GitHub Releases manifest URL"
+        );
+    }
 }
