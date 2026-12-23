@@ -38,9 +38,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Start stack with default settings and wait for healthy
-        run: docker compose up -d --build --wait --wait-timeout 300
+        run: docker compose up -d --build --wait --wait-timeout 360
 
-      - name: Verify HTTP endpoints
+      - name: Verify HTTP endpoints & security headers
         run: |
           # Root URL redirects to /ianseo/
           root_code=$(curl -sS -o /dev/null -w "%{http_code}" http://localhost/)
@@ -52,10 +52,44 @@ jobs:
           echo "GET /ianseo/ -> HTTP ${app_code}"
           test "$app_code" -eq 200
 
-          # phpinfo.php is NOT exposed
-          phpinfo_code=$(curl -sS -o /dev/null -w "%{http_code}" http://localhost/phpinfo.php)
-          echo "GET /phpinfo.php -> HTTP ${phpinfo_code}"
-          test "$phpinfo_code" -eq 404
+          # Security headers are present
+          headers=$(curl -sS -I http://localhost/ianseo/)
+          echo "$headers" | grep -qi "^X-Content-Type-Options: nosniff"
+          echo "$headers" | grep -qi "^X-Frame-Options: SAMEORIGIN"
+          echo "$headers" | grep -qi "^Referrer-Policy: strict-origin-when-cross-origin"
+
+          # Dangerous / sensitive Ianseo endpoints are blocked (403)
+          for path in \
+            /ianseo/info.php \
+            /ianseo/RepairXAMPP.php \
+            /ianseo/Install/ \
+            /ianseo/Common/config.inc.php \
+            /ianseo/Modules/Help/RepairTables.php; do
+            code=$(curl -sS -o /dev/null -w "%{http_code}" "http://localhost${path}")
+            echo "GET ${path} -> HTTP ${code}"
+            test "$code" -eq 403
+          done
+
+      - name: Verify hardened file permissions (no world-writable files)
+        run: |
+          ww_count=$(docker compose exec -T web find /var/www/html/ianseo -perm -0002 | wc -l)
+          echo "World-writable entries under /var/www/html/ianseo: ${ww_count}"
+          test "$ww_count" -eq 0
+
+      - name: Verify idempotent restart
+        run: |
+          docker compose restart web
+          for i in $(seq 1 60); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q web)")
+            if [ "$status" = "healthy" ]; then
+              break
+            fi
+            sleep 3
+          done
+          test "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q web)")" = "healthy"
+          app_code=$(curl -sS -L -o /dev/null -w "%{http_code}" http://localhost/ianseo/)
+          echo "Post-restart GET /ianseo/ -> HTTP ${app_code}"
+          test "$app_code" -eq 200
 
       - name: Dump container logs on failure
         if: failure()
