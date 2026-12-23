@@ -10,7 +10,7 @@ jobs:
     name: Lint (ShellCheck, Hadolint, Compose)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run ShellCheck on web_prep.sh
         run: shellcheck web/web_prep.sh
@@ -35,7 +35,7 @@ jobs:
     needs: lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Start stack with default settings and wait for healthy
         run: docker compose up -d --build --wait --wait-timeout 360
