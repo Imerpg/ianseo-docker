@@ -95,13 +95,9 @@ pub fn locate_docker_binary(custom_path: Option<&str>) -> Option<PathBuf> {
         }
     }
 
-    for candidate in standard_docker_candidates() {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-
-    None
+    standard_docker_candidates()
+        .into_iter()
+        .find(|candidate| candidate.is_file())
 }
 
 fn standard_docker_candidates() -> Vec<PathBuf> {
@@ -467,26 +463,30 @@ pub fn parse_progress_milestone(line: &str) -> Option<(u8, u8, &'static str)> {
     None
 }
 
+pub struct ComposeRunOptions<'a> {
+    pub docker_bin: &'a Path,
+    pub workspace_dir: &'a Path,
+    pub args: &'a [&'a str],
+    pub operation: &'a str,
+    pub configured_port: Option<u16>,
+    pub fallback_port: Option<u16>,
+    pub secrets: &'a [String],
+}
+
 /// Execute `docker compose <args>` directly (without a shell), streaming redacted output lines
 /// and progress events back to the caller.
 pub async fn run_compose_streaming<F>(
-    docker_bin: &Path,
-    workspace_dir: &Path,
-    args: &[&str],
-    operation: &str,
-    configured_port: Option<u16>,
-    fallback_port: Option<u16>,
-    secrets: &[String],
+    opts: ComposeRunOptions<'_>,
     mut on_progress: F,
 ) -> Result<String, AppError>
 where
     F: FnMut(ProgressEvent),
 {
-    let mut cmd = Command::new(docker_bin);
+    let mut cmd = Command::new(opts.docker_bin);
     configure_command(&mut cmd);
-    cmd.current_dir(workspace_dir)
+    cmd.current_dir(opts.workspace_dir)
         .arg("compose")
-        .args(args)
+        .args(opts.args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -529,7 +529,7 @@ where
     let mut current_label = "Préparation de l’opération…".to_string();
 
     while let Some(raw_line) = rx.recv().await {
-        let safe_line = redact_secrets(&raw_line, secrets);
+        let safe_line = redact_secrets(&raw_line, opts.secrets);
         if let Some((step, pct, label)) = parse_progress_milestone(&safe_line) {
             if pct >= current_percent {
                 current_step = step;
@@ -538,7 +538,7 @@ where
             }
         }
         on_progress(ProgressEvent {
-            operation: operation.to_string(),
+            operation: opts.operation.to_string(),
             step_index: current_step,
             total_steps: 5,
             percent: current_percent,
@@ -560,14 +560,14 @@ where
     if !status.success() {
         return Err(classify_docker_error(
             &full_output,
-            configured_port,
-            fallback_port,
-            secrets,
+            opts.configured_port,
+            opts.fallback_port,
+            opts.secrets,
         ));
     }
 
     on_progress(ProgressEvent {
-        operation: operation.to_string(),
+        operation: opts.operation.to_string(),
         step_index: 5,
         total_steps: 5,
         percent: 100,
@@ -669,13 +669,15 @@ exit 0
 
         let mut events = Vec::new();
         let out = run_compose_streaming(
-            &fake_docker,
-            tmp.path(),
-            &["up", "-d", "--build", "--wait"],
-            "start",
-            Some(80),
-            Some(8080),
-            &[],
+            ComposeRunOptions {
+                docker_bin: &fake_docker,
+                workspace_dir: tmp.path(),
+                args: &["up", "-d", "--build", "--wait"],
+                operation: "start",
+                configured_port: Some(80),
+                fallback_port: Some(8080),
+                secrets: &[],
+            },
             |ev| events.push(ev),
         )
         .await

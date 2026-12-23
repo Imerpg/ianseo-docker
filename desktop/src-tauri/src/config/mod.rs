@@ -551,16 +551,22 @@ MYSQL_PASSWORD=oldpass
 
     #[test]
     fn validation_rejects_bad_version_and_forbidden_password_chars() {
-        let mut s = EnvSettings::default();
-        s.ianseo_version = "2025".to_string();
+        let s = EnvSettings {
+            ianseo_version: "2025".to_string(),
+            ..Default::default()
+        };
         assert!(s.validate().is_err());
 
-        let mut s2 = EnvSettings::default();
-        s2.mysql_password = "bad$password".to_string();
+        let s2 = EnvSettings {
+            mysql_password: "bad$password".to_string(),
+            ..Default::default()
+        };
         assert!(s2.validate().is_err());
 
-        let mut s3 = EnvSettings::default();
-        s3.web_bind_address = "not-an-ip".to_string();
+        let s3 = EnvSettings {
+            web_bind_address: "not-an-ip".to_string(),
+            ..Default::default()
+        };
         assert!(s3.validate().is_err());
     }
 
@@ -588,10 +594,12 @@ MYSQL_PASSWORD=oldpass
     #[test]
     fn atomic_save_sets_permissions_and_creates_backup() {
         let tmp = TempDir::new().unwrap();
-        let mut s = EnvSettings::default();
-        s.web_port = 8080;
-        s.mysql_password = generate_strong_password(24);
-        s.mysql_root_password = generate_strong_password(24);
+        let mut s = EnvSettings {
+            web_port: 8080,
+            mysql_password: generate_strong_password(24),
+            mysql_root_password: generate_strong_password(24),
+            ..Default::default()
+        };
 
         let path = save_settings_to_workspace(tmp.path(), &s).unwrap();
         assert!(path.is_file());
