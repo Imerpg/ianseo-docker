@@ -86,8 +86,14 @@ Ouvrez ensuite **[http://localhost/](http://localhost/)** (redirection automatiq
 | `MYSQL_ROOT_PASSWORD` | `ianseo_root` | Mot de passe administrateur MySQL |
 | `IANSEO_MODULES` | `none` | Modules Custom : `none`, `all` ou un nom de module (ex. `GUIDE`) |
 | `IANSEO_MODULES_LANG` | `fr` | Langue de l'installeur de modules (`fr` ou `en`) |
+| `IANSEO_BACKUP_ENABLED` | `1` | Sauvegarde automatique des compétitions en `.ianseo` (`1` = oui, `0` = non) |
+| `IANSEO_BACKUP_DIR` | `./backups` | Dossier hôte monté dans `/backups` (compétitions, historique, archives) |
+| `IANSEO_BACKUP_INTERVAL` | `300` | Intervalle de vérification périodique en secondes (`0` = arrêt/pré-maj/manuel uniquement) |
+| `IANSEO_BACKUP_KEEP` | `10` | Nombre de snapshots horodatés conservés par compétition dans `backups/history/` |
+| `IANSEO_AUTO_IMPORT` | `1` | Import automatique au démarrage des `.ianseo` absents ou modifiés (`1` = oui, `0` = non) |
+| `IANSEO_IMPORT_OVERWRITE` | `1` | Réimporter si un `.ianseo` a changé sur le disque (avec snapshot préalable dans `history/`) |
 
-Les options avancées (`DB_HOST`, `MYSQL_SSL_SKIP`, `IANSEO_UPDATE_FORCE`, etc.) sont documentées dans [.env.example](.env.example).
+Les options avancées (`DB_HOST`, `MYSQL_SSL_SKIP`, `IANSEO_UPDATE_FORCE`, `IANSEO_BACKUP_PICTURES`, etc.) sont documentées dans [.env.example](.env.example).
 
 ---
 
@@ -98,10 +104,12 @@ Les options avancées (`DB_HOST`, `MYSQL_SSL_SKIP`, `IANSEO_UPDATE_FORCE`, etc.)
 | Suivre les journaux | `docker compose logs -f` |
 | Mettre à jour Ianseo _(auto-update au démarrage)_ | `docker compose restart web` |
 | Mettre à jour `ianseo-docker` | `git pull` puis `docker compose up -d --build --wait` |
-| Arrêter les conteneurs _(données conservées)_ | `docker compose down` |
-| Réinitialiser complètement _(supprime les données)_ | `docker compose down -v` puis `docker compose up -d --build --wait` |
+| Lancer une sauvegarde manuelle des compétitions | `docker compose exec web ianseo-backup export` |
+| Vérifier l'état de synchronisation des sauvegardes | `docker compose exec web ianseo-backup status` |
+| Arrêter les conteneurs _(données conservées + sauvegarde finale)_ | `docker compose down` |
+| Réinitialiser les volumes _(compétitions réimportées depuis `./backups`)_ | `docker compose down -v` puis `docker compose up -d --build --wait` |
 
-Les données et fichiers sont stockés dans les volumes Docker persistants `db_volume` et `web_volume`.
+Les données et fichiers sont stockés dans les volumes Docker persistants `db_volume` et `web_volume`, et les sauvegardes portables des compétitions dans `./backups` sur l'hôte.
 
 ---
 
@@ -119,19 +127,56 @@ Les modules communautaires [Steph-Krs/IanseoModules](https://github.com/Steph-Kr
 
 ---
 
-## Sauvegarde et restauration de la base de données
+## Sauvegarde et import automatique des compétitions
 
-Avant une compétition ou une mise à jour majeure, sauvegardez la base :
+Toutes les compétitions sont automatiquement exportées au **format natif `.ianseo`** (avec photos, logos et drapeaux) dans le dossier `./backups` sur votre machine :
+
+```text
+backups/
+├── competitions/     # 1 fichier <CodeCompetition>.ianseo par compétition active
+├── history/          # Historique horodaté (rotation configurable via IANSEO_BACKUP_KEEP)
+├── archived/         # Compétitions supprimées dans Ianseo (conservées sans être réimportées)
+└── .sync_state.json  # Empreintes SHA-256 pour détecter les changements
+```
+
+### Fonctionnement automatique
+
+- **Sauvegardes intelligentes** : déclenchées périodiquement (toutes les 5 min par défaut), avant une mise à jour automatique d'Ianseo et à l'arrêt propre du conteneur. Une compétition n'est réexportée que si ses données ont changé en base.
+- **Import au démarrage (idempotent)** :
+  - **Compétition déjà présente et fichier `.ianseo` inchangé** → ignorée (démarrage rapide).
+  - **Compétition absente en base** (ex. après `docker compose down -v`, crash ou migration sur un autre PC, ou nouveau `.ianseo` déposé dans `backups/competitions/`) → importée automatiquement.
+  - **Compétition présente mais `.ianseo` modifié sur le disque** → réimportée automatiquement après un snapshot de sécurité de la base actuelle dans `backups/history/` (désactivable avec `IANSEO_IMPORT_OVERWRITE=0`).
+- **Compétitions supprimées** : si vous supprimez une compétition dans Ianseo, son `.ianseo` est déplacé vers `backups/archived/` pour éviter qu'elle ne revienne au prochain redémarrage tout en gardant une copie récupérable.
+
+### Commandes manuelles
+
+```sh
+# Exporter immédiatement toutes les compétitions modifiées (--force pour tout réexporter)
+docker compose exec web ianseo-backup export
+
+# Importer immédiatement les fichiers nouveaux ou modifiés de ./backups/competitions/
+docker compose exec web ianseo-backup import
+
+# Afficher l'état de synchronisation (in-sync, db-modified, file-modified, pending-import)
+docker compose exec web ianseo-backup status
+```
+
+<details>
+<summary>Sauvegarde / restauration complète de la base MySQL (mysqldump)</summary>
+
+Si vous souhaitez également sauvegarder l'intégralité de la base MySQL (incluant les réglages globaux et tables de modules custom) :
 
 ```sh
 docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysqldump -u"$MYSQL_USER" --single-transaction --routines --triggers "$MYSQL_DATABASE"' > backup_ianseo.sql
 ```
 
-Pour restaurer une sauvegarde :
+Pour restaurer un dump SQL complet :
 
 ```sh
 docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"' < backup_ianseo.sql
 ```
+
+</details>
 
 ---
 

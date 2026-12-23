@@ -30,9 +30,12 @@ COPY web/php.ini /usr/local/etc/php/conf.d/99-ianseo.ini
 COPY web/ianseo.conf /etc/apache2/conf-available/z-ianseo.conf
 RUN a2enmod headers deflate expires && a2enconf z-ianseo
 
-# Entrypoint script
+# Entrypoint and competition backup/import tools
 COPY web/web_prep.sh /usr/local/bin/web_prep.sh
-RUN sed -i 's/\r$//' /usr/local/bin/web_prep.sh \
-    && chmod +x /usr/local/bin/web_prep.sh
+COPY web/ianseo-backup.sh /usr/local/bin/ianseo-backup
+COPY web/ianseo_backup.php /usr/local/lib/ianseo/ianseo_backup.php
+RUN sed -i 's/\r$//' /usr/local/bin/web_prep.sh /usr/local/bin/ianseo-backup \
+    && chmod +x /usr/local/bin/web_prep.sh /usr/local/bin/ianseo-backup \
+    && mkdir -p /backups
 
 ENTRYPOINT ["/usr/local/bin/web_prep.sh"]

@@ -17,16 +17,24 @@ services:
       IANSEO_UPDATE_FORCE: ${IANSEO_UPDATE_FORCE:-0}
       IANSEO_MODULES: ${IANSEO_MODULES:-none}
       IANSEO_MODULES_LANG: ${IANSEO_MODULES_LANG:-fr}
+      IANSEO_BACKUP_ENABLED: ${IANSEO_BACKUP_ENABLED:-1}
+      IANSEO_BACKUP_INTERVAL: ${IANSEO_BACKUP_INTERVAL:-300}
+      IANSEO_BACKUP_PICTURES: ${IANSEO_BACKUP_PICTURES:-1}
+      IANSEO_BACKUP_KEEP: ${IANSEO_BACKUP_KEEP:-10}
+      IANSEO_AUTO_IMPORT: ${IANSEO_AUTO_IMPORT:-1}
+      IANSEO_IMPORT_OVERWRITE: ${IANSEO_IMPORT_OVERWRITE:-1}
     ports:
       - "${WEB_BIND_ADDRESS:-0.0.0.0}:${WEB_PORT:-80}:80"
     volumes:
       - web_volume:/var/www/html/
+      - ${IANSEO_BACKUP_DIR:-./backups}:/backups
     networks:
       - ianseo_net
     depends_on:
       db:
         condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 30s
     logging:
       driver: json-file
       options:

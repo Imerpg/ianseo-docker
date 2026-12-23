@@ -1,6 +1,10 @@
 # Environment
 .env
 
+# Competition backups (runtime data)
+backups/*
+!backups/.gitkeep
+
 # OS & Editor files
 .DS_Store
 Thumbs.db
