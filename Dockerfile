@@ -26,9 +26,9 @@ RUN install-php-extensions \
 RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 COPY web/php.ini /usr/local/etc/php/conf.d/99-ianseo.ini
 
-# Configure Apache (enable headers module and load config after security.conf)
+# Configure Apache (enable headers, deflate, expires and load config after security.conf)
 COPY web/ianseo.conf /etc/apache2/conf-available/z-ianseo.conf
-RUN a2enmod headers && a2enconf z-ianseo
+RUN a2enmod headers deflate expires && a2enconf z-ianseo
 
 # Entrypoint script
 COPY web/web_prep.sh /usr/local/bin/web_prep.sh
