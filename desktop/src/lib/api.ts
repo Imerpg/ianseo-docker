@@ -1,18 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import type {
+  CustomModuleInfo,
   DashboardSnapshot,
   DockerDiagnostics,
   EnvSettings,
   GeneratedPasswords,
+  LogEntry,
   PortCheckResult,
   ProgressEvent,
   WorkspaceInspection,
 } from "./types";
 
 export const PROGRESS_EVENT_NAME = "stack-progress";
+export const LOG_EVENT_NAME = "log-entry";
 
 export async function getDefaultWorkspaceDir(): Promise<string> {
   return invoke<string>("get_default_workspace_dir");
@@ -86,10 +89,65 @@ export async function restoreEnvBackup(): Promise<DashboardSnapshot> {
   return invoke<DashboardSnapshot>("restore_env_backup");
 }
 
+export async function getCustomModulesCatalog(): Promise<CustomModuleInfo[]> {
+  return invoke<CustomModuleInfo[]>("get_custom_modules_catalog");
+}
+
+export async function saveEnvSettings(
+  settings: EnvSettings,
+  applyNow: boolean,
+): Promise<DashboardSnapshot> {
+  return invoke<DashboardSnapshot>("save_env_settings", { settings, applyNow });
+}
+
+export async function rotateDatabasePasswords(
+  newMysqlPassword: string,
+  newRootPassword: string,
+): Promise<DashboardSnapshot> {
+  return invoke<DashboardSnapshot>("rotate_database_passwords", {
+    newMysqlPassword,
+    newRootPassword,
+  });
+}
+
+export async function startLogStream(): Promise<void> {
+  return invoke<void>("start_log_stream");
+}
+
+export async function stopLogStream(): Promise<void> {
+  return invoke<void>("stop_log_stream");
+}
+
+export async function getBufferedLogs(): Promise<LogEntry[]> {
+  return invoke<LogEntry[]>("get_buffered_logs");
+}
+
+export async function clearBufferedLogs(): Promise<void> {
+  return invoke<void>("clear_buffered_logs");
+}
+
+export async function exportDiagnosticReport(
+  targetPath: string,
+  serviceFilter: string | null,
+  minLevel: string | null,
+  search: string | null,
+): Promise<string> {
+  return invoke<string>("export_diagnostic_report", {
+    targetPath,
+    serviceFilter,
+    minLevel,
+    search,
+  });
+}
+
 export async function onStackProgress(
   handler: (event: ProgressEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<ProgressEvent>(PROGRESS_EVENT_NAME, (ev) => handler(ev.payload));
+}
+
+export async function onLogEntry(handler: (entry: LogEntry) => void): Promise<UnlistenFn> {
+  return listen<LogEntry>(LOG_EVENT_NAME, (ev) => handler(ev.payload));
 }
 
 export async function pickFolder(title: string): Promise<string | null> {
@@ -97,6 +155,15 @@ export async function pickFolder(title: string): Promise<string | null> {
     directory: true,
     multiple: false,
     title,
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickSaveDiagnosticPath(defaultName: string): Promise<string | null> {
+  const selected = await save({
+    title: "Exporter le rapport de diagnostic",
+    defaultPath: defaultName,
+    filters: [{ name: "Fichier texte", extensions: ["txt", "log"] }],
   });
   return typeof selected === "string" ? selected : null;
 }

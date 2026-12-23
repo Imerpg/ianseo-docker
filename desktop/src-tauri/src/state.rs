@@ -6,6 +6,7 @@ use tokio::sync::{Mutex, RwLock};
 use crate::config::{EnvSettings, SecurityWarnings};
 use crate::docker::{DockerDiagnostics, ServiceStatus};
 use crate::errors::AppError;
+use crate::logs::{LogBuffer, LogStreamManager};
 use crate::network::LanAddress;
 use crate::workspace::{AppPreferences, WorkspaceInspection};
 
@@ -120,6 +121,8 @@ pub struct AppRuntimeState {
     pub last_error: RwLock<Option<AppError>>,
     /// Serializes all mutating lifecycle operations (`start`, `stop`, `restart`, etc.).
     pub operation_lock: Arc<Mutex<()>>,
+    pub log_buffer: Arc<RwLock<LogBuffer>>,
+    pub log_stream: LogStreamManager,
 }
 
 impl AppRuntimeState {
@@ -130,6 +133,8 @@ impl AppRuntimeState {
             active_operation: RwLock::new(None),
             last_error: RwLock::new(None),
             operation_lock: Arc::new(Mutex::new(())),
+            log_buffer: Arc::new(RwLock::new(LogBuffer::default())),
+            log_stream: LogStreamManager::default(),
         }
     }
 

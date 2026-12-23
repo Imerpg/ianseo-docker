@@ -38,20 +38,47 @@ export interface AppError {
   technicalDetails: string | null;
 }
 
+export interface CustomModuleInfo {
+  id: string;
+  label: string;
+  description: string;
+  readmeUrl: string;
+}
+
+export type LogLevel = "info" | "ok" | "warn" | "error" | "other";
+
+export interface LogEntry {
+  id: number;
+  timestamp: string | null;
+  service: string;
+  level: LogLevel;
+  context: string | null;
+  message: string;
+  raw: string;
+}
+
 export interface EnvSettings {
   ianseoVersion: string;
+  ianseoZipSha256: string;
   webPort: number;
   webBindAddress: string;
   mysqlDatabase: string;
   mysqlUser: string;
   mysqlPassword: string;
   mysqlRootPassword: string;
+  dbHost: string;
+  mysqlSslSkip: boolean;
   ianseoAutoUpdate: boolean;
+  ianseoUrl: string;
+  ianseoUpdateUser: string;
+  ianseoUpdatePass: string;
+  ianseoUpdateForce: boolean;
   ianseoModules: string;
   ianseoModulesLang: string;
   ianseoBackupEnabled: boolean;
   ianseoBackupDir: string;
   ianseoBackupInterval: number;
+  ianseoBackupPictures: boolean;
   ianseoBackupKeep: number;
   ianseoAutoImport: boolean;
   ianseoImportOverwrite: boolean;

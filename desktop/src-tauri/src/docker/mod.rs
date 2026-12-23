@@ -578,6 +578,152 @@ where
     Ok(full_output)
 }
 
+/// Execute `docker compose exec -T` with optional environment variables (forwarded via child
+/// process env with `-e KEY` so values NEVER appear in CLI arguments) and optional stdin payload.
+pub async fn run_compose_exec_with_input(
+    docker_bin: &Path,
+    workspace_dir: &Path,
+    service: &str,
+    env_vars: &[(&str, &str)],
+    cmd_args: &[&str],
+    stdin_payload: Option<&[u8]>,
+    secrets: &[String],
+) -> Result<String, AppError> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut cmd = Command::new(docker_bin);
+    configure_command(&mut cmd);
+    cmd.current_dir(workspace_dir).args(["compose", "exec", "-T"]);
+    for (k, v) in env_vars {
+        cmd.env(k, v);
+        cmd.arg("-e").arg(k);
+    }
+    cmd.arg(service)
+        .args(cmd_args)
+        .stdin(if stdin_payload.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
+
+    if let Some(payload) = stdin_payload {
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(payload)
+                .await
+                .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
+            let _ = stdin.shutdown().await;
+        }
+    }
+
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
+
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let redacted = redact_secrets(&combined, secrets);
+    if !output.status.success() {
+        return Err(classify_docker_error(&redacted, None, None, secrets));
+    }
+    Ok(redacted)
+}
+
+/// Remove previously installed custom modules under `/var/www/html/ianseo/Modules/Custom`
+/// so disabling (`none`) or switching `IANSEO_MODULES` leaves no stale module files behind.
+pub async fn cleanup_custom_modules(
+    docker_bin: &Path,
+    workspace_dir: &Path,
+    secrets: &[String],
+) -> Result<(), AppError> {
+    let mut paths: Vec<String> = vec![
+        "/var/www/html/ianseo/Modules/Custom/_shared".to_string(),
+        "/var/www/html/ianseo/Modules/Custom/.installed_modules".to_string(),
+    ];
+    for module in crate::config::custom_modules_catalog() {
+        paths.push(format!("/var/www/html/ianseo/Modules/Custom/{}", module.id));
+    }
+
+    let mut args: Vec<&str> = vec!["rm", "-rf"];
+    for p in &paths {
+        args.push(p.as_str());
+    }
+
+    run_compose_exec_with_input(docker_bin, workspace_dir, "web", &[], &args, None, secrets)
+        .await?;
+    Ok(())
+}
+
+/// Remove `Common/config.inc.php` inside `web_volume` so `web_prep.sh` regenerates it
+/// atomically with `var_export()` and `0640` permissions on the next start/recreate.
+pub async fn remove_ianseo_config_inc(
+    docker_bin: &Path,
+    workspace_dir: &Path,
+    secrets: &[String],
+) -> Result<(), AppError> {
+    run_compose_exec_with_input(
+        docker_bin,
+        workspace_dir,
+        "web",
+        &[],
+        &["rm", "-f", "/var/www/html/ianseo/Common/config.inc.php"],
+        None,
+        secrets,
+    )
+    .await?;
+    Ok(())
+}
+
+pub struct MysqlRotationOptions<'a> {
+    pub docker_bin: &'a Path,
+    pub workspace_dir: &'a Path,
+    pub current_root_password: &'a str,
+    pub mysql_user: &'a str,
+    pub new_user_password: &'a str,
+    pub new_root_password: &'a str,
+    pub secrets: &'a [String],
+}
+
+/// Safely rotate the application and root MySQL passwords in the running `db` container.
+/// Both passwords must already be validated by `validate_password_value` (no quotes/semicolons).
+pub async fn execute_mysql_password_rotation(opts: MysqlRotationOptions<'_>) -> Result<(), AppError> {
+    let sql = format!(
+        "ALTER USER IF EXISTS '{}'@'%' IDENTIFIED BY '{}';\n\
+         ALTER USER IF EXISTS '{}'@'localhost' IDENTIFIED BY '{}';\n\
+         ALTER USER IF EXISTS 'root'@'localhost' IDENTIFIED BY '{}';\n\
+         ALTER USER IF EXISTS 'root'@'%' IDENTIFIED BY '{}';\n\
+         FLUSH PRIVILEGES;\n",
+        opts.mysql_user,
+        opts.new_user_password,
+        opts.mysql_user,
+        opts.new_user_password,
+        opts.new_root_password,
+        opts.new_root_password
+    );
+
+    run_compose_exec_with_input(
+        opts.docker_bin,
+        opts.workspace_dir,
+        "db",
+        &[("MYSQL_PWD", opts.current_root_password)],
+        &["mysql", "-u", "root"],
+        Some(sql.as_bytes()),
+        opts.secrets,
+    )
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -684,5 +830,61 @@ exit 0
         .unwrap();
         assert!(out.contains("Healthy"));
         assert!(events.iter().any(|e| e.percent == 100));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mock_docker_password_rotation_and_module_cleanup() {
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::TempDir;
+
+        let tmp = TempDir::new().unwrap();
+        let fake_docker = tmp.path().join("docker");
+        let args_log = tmp.path().join("args.log");
+        let stdin_log = tmp.path().join("stdin.log");
+        let env_log = tmp.path().join("env.log");
+
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$*\" >> \"{}\"\n\
+             printf '%s\\n' \"${{MYSQL_PWD:-}}\" >> \"{}\"\n\
+             cat >> \"{}\"\n\
+             exit 0\n",
+            args_log.display(),
+            env_log.display(),
+            stdin_log.display()
+        );
+        std::fs::write(&fake_docker, script).unwrap();
+        std::fs::set_permissions(&fake_docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        execute_mysql_password_rotation(MysqlRotationOptions {
+            docker_bin: &fake_docker,
+            workspace_dir: tmp.path(),
+            current_root_password: "OldRootSecret_123",
+            mysql_user: "ianseo",
+            new_user_password: "NewUserSecret_456",
+            new_root_password: "NewRootSecret_789",
+            secrets: &["OldRootSecret_123".to_string()],
+        })
+        .await
+        .unwrap();
+
+        let recorded_args = std::fs::read_to_string(&args_log).unwrap();
+        let recorded_env = std::fs::read_to_string(&env_log).unwrap();
+        let recorded_stdin = std::fs::read_to_string(&stdin_log).unwrap();
+
+        // Password must NOT appear in CLI arguments, only in child env
+        assert!(!recorded_args.contains("OldRootSecret_123"));
+        assert!(recorded_args.contains("-e MYSQL_PWD"));
+        assert!(recorded_env.contains("OldRootSecret_123"));
+        assert!(recorded_stdin.contains("ALTER USER IF EXISTS 'ianseo'@'%' IDENTIFIED BY 'NewUserSecret_456'"));
+        assert!(recorded_stdin.contains("FLUSH PRIVILEGES;"));
+
+        cleanup_custom_modules(&fake_docker, tmp.path(), &[])
+            .await
+            .unwrap();
+        let recorded_args_after = std::fs::read_to_string(&args_log).unwrap();
+        assert!(recorded_args_after.contains("/var/www/html/ianseo/Modules/Custom/_shared"));
+        assert!(recorded_args_after.contains("/var/www/html/ianseo/Modules/Custom/GUIDE"));
     }
 }

@@ -579,3 +579,233 @@ button, input {
   gap: 10px;
   flex-wrap: wrap;
 }
+
+.alert-success {
+  background: var(--success-soft);
+  border: 1px solid #a7f3d0;
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  color: #065f46;
+  font-size: 0.9rem;
+}
+
+/* Settings subtabs & modules */
+.subtabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.subtab {
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.subtab:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.subtab--active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+  font-weight: 500 !important;
+}
+
+.checkbox-row input[type="checkbox"] {
+  margin-top: 4px;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+}
+
+.modules-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.module-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  background: var(--surface-subtle);
+}
+
+.module-card--selected {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.rotation-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 16px;
+  margin-top: 8px;
+}
+
+/* Live logs viewer */
+.logs-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.filter-group {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface-subtle);
+}
+
+.filter-pill {
+  border: none;
+  background: transparent;
+  padding: 7px 11px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.filter-pill + .filter-pill {
+  border-left: 1px solid var(--border);
+}
+
+.filter-pill--active {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.log-viewport {
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  height: 430px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.log-empty {
+  color: #94a3b8;
+  text-align: center;
+  padding: 64px 16px;
+}
+
+.log-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  word-break: break-word;
+}
+
+.log-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.log-row--error {
+  background: rgba(220, 38, 38, 0.14);
+}
+
+.log-row--warn {
+  background: rgba(217, 119, 6, 0.14);
+}
+
+.log-ts {
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.log-svc {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.log-svc--web {
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+}
+
+.log-svc--db {
+  background: rgba(167, 139, 250, 0.2);
+  color: #c4b5fd;
+}
+
+.log-svc--other {
+  background: rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+}
+
+.log-lvl {
+  font-size: 0.72rem;
+  font-weight: 700;
+  min-width: 54px;
+  text-align: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.log-lvl--ok {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+.log-lvl--info {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+
+.log-lvl--warn {
+  background: rgba(245, 158, 11, 0.24);
+  color: #fcd34d;
+}
+
+.log-lvl--error {
+  background: rgba(239, 68, 68, 0.28);
+  color: #fca5a5;
+}
+
+.log-lvl--other {
+  background: rgba(148, 163, 184, 0.16);
+  color: #94a3b8;
+}
+
+.log-ctx {
+  color: #93c5fd;
+  margin-right: 4px;
+}
+
+.log-msg {
+  flex: 1;
+  white-space: pre-wrap;
+}

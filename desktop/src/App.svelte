@@ -5,11 +5,17 @@
   import { normalizeAppError, type AppError, type DashboardSnapshot } from "./lib/types";
   import Dashboard from "./components/Dashboard.svelte";
   import ErrorCard from "./components/ErrorCard.svelte";
+  import Logs from "./components/Logs.svelte";
+  import Settings, { type SettingsSection } from "./components/Settings.svelte";
   import Wizard from "./components/Wizard.svelte";
+
+  type ActiveTab = "dashboard" | "logs" | "settings";
 
   let snapshot = $state<DashboardSnapshot | null>(null);
   let loading = $state(true);
   let initError = $state<AppError | null>(null);
+  let activeTab = $state<ActiveTab>("dashboard");
+  let settingsSection = $state<SettingsSection>("network");
 
   const showWizard = $derived(
     snapshot !== null && (snapshot.lifecycle === "unconfigured" || !snapshot.workspace?.isValidStack),
@@ -28,7 +34,13 @@
 
   async function handleSwitchWorkspace() {
     await resetWorkspaceSelection();
+    activeTab = "dashboard";
     await refreshSnapshot();
+  }
+
+  function openSecuritySettings() {
+    settingsSection = "database";
+    activeTab = "settings";
   }
 
   onMount(() => {
@@ -63,18 +75,32 @@
 
   {#if snapshot && !showWizard}
     <nav class="nav-tabs" aria-label="Sections de l'application">
-      <button type="button" class="nav-tab nav-tab--active">Tableau de bord</button>
+      <button
+        type="button"
+        class={["nav-tab", activeTab === "dashboard" && "nav-tab--active"]}
+        onclick={() => (activeTab = "dashboard")}
+      >
+        Tableau de bord
+      </button>
       <button type="button" class="nav-tab nav-tab--soon" disabled>
         Mise à jour <span class="tag-soon">Phase 3</span>
       </button>
       <button type="button" class="nav-tab nav-tab--soon" disabled>
         Sauvegardes <span class="tag-soon">Phase 3</span>
       </button>
-      <button type="button" class="nav-tab nav-tab--soon" disabled>
-        Journaux <span class="tag-soon">Phase 2</span>
+      <button
+        type="button"
+        class={["nav-tab", activeTab === "logs" && "nav-tab--active"]}
+        onclick={() => (activeTab = "logs")}
+      >
+        Journaux
       </button>
-      <button type="button" class="nav-tab nav-tab--soon" disabled>
-        Réglages <span class="tag-soon">Phase 2</span>
+      <button
+        type="button"
+        class={["nav-tab", activeTab === "settings" && "nav-tab--active"]}
+        onclick={() => (activeTab = "settings")}
+      >
+        Réglages
       </button>
     </nav>
   {/if}
@@ -90,14 +116,28 @@
       <Wizard
         onComplete={(nextSnap) => {
           snapshot = nextSnap;
+          activeTab = "dashboard";
         }}
       />
     {:else if snapshot}
-      <Dashboard
-        {snapshot}
-        onRefresh={refreshSnapshot}
-        onSwitchWorkspace={handleSwitchWorkspace}
-      />
+      {#if activeTab === "dashboard"}
+        <Dashboard
+          {snapshot}
+          onRefresh={refreshSnapshot}
+          onSwitchWorkspace={handleSwitchWorkspace}
+          onOpenLogs={() => (activeTab = "logs")}
+          onOpenSecuritySettings={openSecuritySettings}
+        />
+      {:else if activeTab === "logs"}
+        <Logs {snapshot} />
+      {:else if activeTab === "settings"}
+        <Settings
+          {snapshot}
+          initialSection={settingsSection}
+          onUpdated={(next) => (snapshot = next)}
+          onOpenLogs={() => (activeTab = "logs")}
+        />
+      {/if}
     {/if}
   </main>
 </div>

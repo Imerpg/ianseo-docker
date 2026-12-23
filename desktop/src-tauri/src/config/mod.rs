@@ -24,20 +24,151 @@ const FORBIDDEN_ENV_CHARS: &[char] = &['$', '\'', '"', '\\', '`', '#', ';', '\n'
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct CustomModuleInfo {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub readme_url: String,
+}
+
+/// Complete catalog of Steph-Krs/IanseoModules matching `.env.example`.
+pub fn custom_modules_catalog() -> Vec<CustomModuleInfo> {
+    let entries: &[(&str, &str, &str, &str)] = &[
+        (
+            "AUTH",
+            "Authentification & inscriptions",
+            "Multi-comptes et inscriptions en ligne",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/AUTH/README_AUTH.md",
+        ),
+        (
+            "AUTO_SEND",
+            "Envoi automatique",
+            "Envoi automatique des résultats",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/AUTO_SEND/README_AUTO_SEND_FR.md",
+        ),
+        (
+            "EXPORT_LISTE",
+            "Export liste participants",
+            "Export CSV des participants",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/EXPORT_LISTE/README_EXPORT_LISTE.md",
+        ),
+        (
+            "GUIDE",
+            "Guide interactif",
+            "Aide et guide pas-à-pas intégré dans Ianseo",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/GUIDE/README_GUIDE.md",
+        ),
+        (
+            "POULES",
+            "Poules & commentateur",
+            "Gestion des poules et vue commentateur",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/POULES/README_POULES.md",
+        ),
+        (
+            "PRONO",
+            "Pronostics en direct",
+            "Animation de pronostics en direct pendant la compétition",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/PRONO/README_PRONO.md",
+        ),
+        (
+            "REPARTITION_EPREUVES",
+            "Répartition des épreuves",
+            "Outil de répartition des épreuves",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/REPARTITION_EPREUVES/README_REPARTITION_EPREUVES.md",
+        ),
+        (
+            "SCORECARD_SPLITTER",
+            "Découpage feuilles de marque",
+            "Feuilles de marque regroupées par club ou par archer",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/SCORECARD_SPLITTER/README_SCORECARD_SPLITTER_FR.md",
+        ),
+        (
+            "SELEC",
+            "Sélection Équipe de France",
+            "Gestion des sélections Équipe de France",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/SELEC/README_SELEC.md",
+        ),
+        (
+            "SYNCHRO_FFTA",
+            "Passerelle FFTA",
+            "Synchronisation avec l'extranet FFTA",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/SYNCHRO_FFTA/README_SYNCHRO_FFTA.md",
+        ),
+        (
+            "THEME",
+            "Thème & mode sombre",
+            "Personnalisation des couleurs et mode sombre",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/THEME/README_THEME_FR.md",
+        ),
+        (
+            "TIRAGE",
+            "Tirage au sort en direct",
+            "Affichage et gestion du tirage au sort en direct",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/TIRAGE/README_TIRAGE_FR.md",
+        ),
+        (
+            "TNM",
+            "Trophée National des Mixtes",
+            "Spécificités du Trophée National des Mixtes",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/TNM/README_TNM.md",
+        ),
+    ];
+
+    entries
+        .iter()
+        .map(|(id, label, desc, url)| CustomModuleInfo {
+            id: (*id).to_string(),
+            label: (*label).to_string(),
+            description: (*desc).to_string(),
+            readme_url: (*url).to_string(),
+        })
+        .collect()
+}
+
+fn default_db_host() -> String {
+    "db".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_ianseo_url() -> String {
+    "http://localhost/ianseo/Update/index-action.php".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct EnvSettings {
     pub ianseo_version: String,
+    #[serde(default)]
+    pub ianseo_zip_sha256: String,
     pub web_port: u16,
     pub web_bind_address: String,
     pub mysql_database: String,
     pub mysql_user: String,
     pub mysql_password: String,
     pub mysql_root_password: String,
+    #[serde(default = "default_db_host")]
+    pub db_host: String,
+    #[serde(default = "default_true")]
+    pub mysql_ssl_skip: bool,
     pub ianseo_auto_update: bool,
+    #[serde(default = "default_ianseo_url")]
+    pub ianseo_url: String,
+    #[serde(default)]
+    pub ianseo_update_user: String,
+    #[serde(default)]
+    pub ianseo_update_pass: String,
+    #[serde(default)]
+    pub ianseo_update_force: bool,
     pub ianseo_modules: String,
     pub ianseo_modules_lang: String,
     pub ianseo_backup_enabled: bool,
     pub ianseo_backup_dir: String,
     pub ianseo_backup_interval: u64,
+    #[serde(default = "default_true")]
+    pub ianseo_backup_pictures: bool,
     pub ianseo_backup_keep: u32,
     pub ianseo_auto_import: bool,
     pub ianseo_import_overwrite: bool,
@@ -47,18 +178,26 @@ impl Default for EnvSettings {
     fn default() -> Self {
         Self {
             ianseo_version: "20250210".to_string(),
+            ianseo_zip_sha256: String::new(),
             web_port: 80,
             web_bind_address: "0.0.0.0".to_string(),
             mysql_database: "ianseo".to_string(),
             mysql_user: "ianseo".to_string(),
             mysql_password: "ianseo".to_string(),
             mysql_root_password: "ianseo_root".to_string(),
+            db_host: default_db_host(),
+            mysql_ssl_skip: true,
             ianseo_auto_update: true,
+            ianseo_url: default_ianseo_url(),
+            ianseo_update_user: String::new(),
+            ianseo_update_pass: String::new(),
+            ianseo_update_force: false,
             ianseo_modules: "none".to_string(),
             ianseo_modules_lang: "fr".to_string(),
             ianseo_backup_enabled: true,
             ianseo_backup_dir: "./backups".to_string(),
             ianseo_backup_interval: 300,
+            ianseo_backup_pictures: true,
             ianseo_backup_keep: 10,
             ianseo_auto_import: true,
             ianseo_import_overwrite: true,
@@ -89,11 +228,26 @@ impl EnvSettings {
         }
     }
 
+    pub fn mysql_credentials_differ(&self, other: &Self) -> bool {
+        self.mysql_database != other.mysql_database
+            || self.mysql_user != other.mysql_user
+            || self.mysql_password != other.mysql_password
+            || self.mysql_root_password != other.mysql_root_password
+            || self.db_host != other.db_host
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.ianseo_version.len() != 8 || !self.ianseo_version.chars().all(|c| c.is_ascii_digit())
         {
             return Err(
                 "La version d'Ianseo doit être au format AAAAMMJJ (8 chiffres, ex. 20250210)."
+                    .to_string(),
+            );
+        }
+        let sha = self.ianseo_zip_sha256.trim();
+        if !sha.is_empty() && (sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit())) {
+            return Err(
+                "L'empreinte SHA-256 doit être vide ou contenir exactement 64 caractères hexadécimaux."
                     .to_string(),
             );
         }
@@ -108,10 +262,36 @@ impl EnvSettings {
         }
         validate_identifier("Le nom de la base de données", &self.mysql_database)?;
         validate_identifier("Le nom d'utilisateur MySQL", &self.mysql_user)?;
+        validate_identifier("L'hôte de la base de données", &self.db_host)?;
         validate_password_value("Le mot de passe applicatif MySQL", &self.mysql_password)?;
         validate_password_value("Le mot de passe administrateur MySQL", &self.mysql_root_password)?;
+        if !self.ianseo_update_pass.is_empty() {
+            validate_password_value(
+                "Le mot de passe développeur Ianseo",
+                &self.ianseo_update_pass,
+            )?;
+        }
+        if self.ianseo_modules_lang != "fr" && self.ianseo_modules_lang != "en" {
+            return Err("La langue des modules complémentaires doit être « fr » ou « en ».".to_string());
+        }
+        if self.ianseo_modules.trim().is_empty()
+            || !self
+                .ianseo_modules
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return Err(
+                "La sélection de modules complémentaires est invalide (utilisez none, all ou un identifiant de module)."
+                    .to_string(),
+            );
+        }
         if self.ianseo_backup_dir.trim().is_empty() {
             return Err("Le dossier de sauvegarde ne peut pas être vide.".to_string());
+        }
+        if self.ianseo_url.trim().is_empty()
+            || (!self.ianseo_url.starts_with("http://") && !self.ianseo_url.starts_with("https://"))
+        {
+            return Err("L'URL interne de mise à jour doit commencer par http:// ou https://.".to_string());
         }
         Ok(())
     }
@@ -125,9 +305,19 @@ impl EnvSettings {
             ("MYSQL_USER", self.mysql_user.clone()),
             ("MYSQL_PASSWORD", self.mysql_password.clone()),
             ("MYSQL_ROOT_PASSWORD", self.mysql_root_password.clone()),
+            ("DB_HOST", self.db_host.clone()),
+            (
+                "MYSQL_SSL_SKIP",
+                if self.mysql_ssl_skip { "1" } else { "0" }.to_string(),
+            ),
             (
                 "IANSEO_AUTO_UPDATE",
                 if self.ianseo_auto_update { "1" } else { "0" }.to_string(),
+            ),
+            ("IANSEO_URL", self.ianseo_url.clone()),
+            (
+                "IANSEO_UPDATE_FORCE",
+                if self.ianseo_update_force { "1" } else { "0" }.to_string(),
             ),
             ("IANSEO_MODULES", self.ianseo_modules.clone()),
             ("IANSEO_MODULES_LANG", self.ianseo_modules_lang.clone()),
@@ -139,6 +329,10 @@ impl EnvSettings {
             (
                 "IANSEO_BACKUP_INTERVAL",
                 self.ianseo_backup_interval.to_string(),
+            ),
+            (
+                "IANSEO_BACKUP_PICTURES",
+                if self.ianseo_backup_pictures { "1" } else { "0" }.to_string(),
             ),
             ("IANSEO_BACKUP_KEEP", self.ianseo_backup_keep.to_string()),
             (
@@ -157,14 +351,51 @@ impl EnvSettings {
         ]
     }
 
+    pub fn optional_kv_pairs(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("IANSEO_ZIP_SHA256", self.ianseo_zip_sha256.trim().to_string()),
+            ("IANSEO_UPDATE_USER", self.ianseo_update_user.trim().to_string()),
+            ("IANSEO_UPDATE_PASS", self.ianseo_update_pass.clone()),
+        ]
+    }
+
     pub fn secret_values(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for candidate in [&self.mysql_password, &self.mysql_root_password] {
+        for candidate in [
+            &self.mysql_password,
+            &self.mysql_root_password,
+            &self.ianseo_update_pass,
+        ] {
             if candidate.len() >= 4 && candidate != "ianseo" && candidate != "ianseo_root" {
                 out.push(candidate.clone());
             }
         }
         out
+    }
+
+    /// Plain-text configuration summary safe for diagnostic reports (all secrets redacted).
+    pub fn redacted_summary(&self) -> String {
+        format!(
+            "IANSEO_VERSION={}\nWEB_PORT={}\nWEB_BIND_ADDRESS={}\nMYSQL_DATABASE={}\nMYSQL_USER={}\nMYSQL_PASSWORD=[MASQUÉ]\nMYSQL_ROOT_PASSWORD=[MASQUÉ]\nDB_HOST={}\nMYSQL_SSL_SKIP={}\nIANSEO_AUTO_UPDATE={}\nIANSEO_UPDATE_FORCE={}\nIANSEO_MODULES={}\nIANSEO_MODULES_LANG={}\nIANSEO_BACKUP_ENABLED={}\nIANSEO_BACKUP_DIR={}\nIANSEO_BACKUP_INTERVAL={}\nIANSEO_BACKUP_PICTURES={}\nIANSEO_BACKUP_KEEP={}\nIANSEO_AUTO_IMPORT={}\nIANSEO_IMPORT_OVERWRITE={}",
+            self.ianseo_version,
+            self.web_port,
+            self.web_bind_address,
+            self.mysql_database,
+            self.mysql_user,
+            self.db_host,
+            if self.mysql_ssl_skip { "1" } else { "0" },
+            if self.ianseo_auto_update { "1" } else { "0" },
+            if self.ianseo_update_force { "1" } else { "0" },
+            self.ianseo_modules,
+            self.ianseo_modules_lang,
+            if self.ianseo_backup_enabled { "1" } else { "0" },
+            self.ianseo_backup_dir,
+            self.ianseo_backup_interval,
+            if self.ianseo_backup_pictures { "1" } else { "0" },
+            self.ianseo_backup_keep,
+            if self.ianseo_auto_import { "1" } else { "0" },
+            if self.ianseo_import_overwrite { "1" } else { "0" },
+        )
     }
 }
 
@@ -305,6 +536,7 @@ impl EnvDocument {
 
         EnvSettings {
             ianseo_version: get_str("IANSEO_VERSION", defaults.ianseo_version),
+            ianseo_zip_sha256: self.get("IANSEO_ZIP_SHA256").unwrap_or("").to_string(),
             web_port: self
                 .get("WEB_PORT")
                 .and_then(|s| s.parse::<u16>().ok())
@@ -315,7 +547,13 @@ impl EnvDocument {
             mysql_user: get_str("MYSQL_USER", defaults.mysql_user),
             mysql_password: get_str("MYSQL_PASSWORD", defaults.mysql_password),
             mysql_root_password: get_str("MYSQL_ROOT_PASSWORD", defaults.mysql_root_password),
+            db_host: get_str("DB_HOST", defaults.db_host),
+            mysql_ssl_skip: get_bool("MYSQL_SSL_SKIP", defaults.mysql_ssl_skip),
             ianseo_auto_update: get_bool("IANSEO_AUTO_UPDATE", defaults.ianseo_auto_update),
+            ianseo_url: get_str("IANSEO_URL", defaults.ianseo_url),
+            ianseo_update_user: self.get("IANSEO_UPDATE_USER").unwrap_or("").to_string(),
+            ianseo_update_pass: self.get("IANSEO_UPDATE_PASS").unwrap_or("").to_string(),
+            ianseo_update_force: get_bool("IANSEO_UPDATE_FORCE", defaults.ianseo_update_force),
             ianseo_modules: get_str("IANSEO_MODULES", defaults.ianseo_modules),
             ianseo_modules_lang: get_str("IANSEO_MODULES_LANG", defaults.ianseo_modules_lang),
             ianseo_backup_enabled: get_bool(
@@ -327,6 +565,10 @@ impl EnvDocument {
                 .get("IANSEO_BACKUP_INTERVAL")
                 .and_then(|s| s.parse::<u64>().ok())
                 .unwrap_or(defaults.ianseo_backup_interval),
+            ianseo_backup_pictures: get_bool(
+                "IANSEO_BACKUP_PICTURES",
+                defaults.ianseo_backup_pictures,
+            ),
             ianseo_backup_keep: self
                 .get("IANSEO_BACKUP_KEEP")
                 .and_then(|s| s.parse::<u32>().ok())
@@ -342,6 +584,11 @@ impl EnvDocument {
     pub fn apply_settings(&mut self, settings: &EnvSettings) {
         for (key, value) in settings.to_kv_pairs() {
             self.set(key, value);
+        }
+        for (key, value) in settings.optional_kv_pairs() {
+            if !value.is_empty() || self.get(key).is_some() {
+                self.set(key, value);
+            }
         }
     }
 
@@ -627,5 +874,31 @@ MYSQL_PASSWORD=oldpass
             redact_secrets(log, &secrets),
             "MYSQL_PWD=[MASQUÉ] connection failed"
         );
+    }
+
+    #[test]
+    fn advanced_env_fields_validate_and_redact_properly() {
+        let mut s = EnvSettings {
+            ianseo_zip_sha256: "not-a-sha256".to_string(),
+            ..Default::default()
+        };
+        assert!(s.validate().is_err());
+
+        s.ianseo_zip_sha256 = "a".repeat(64);
+        s.ianseo_update_pass = "DevUpdateSecret99".to_string();
+        s.ianseo_backup_pictures = false;
+        s.mysql_ssl_skip = false;
+        s.ianseo_modules = "GUIDE".to_string();
+        assert!(s.validate().is_ok());
+
+        assert!(s.secret_values().contains(&"DevUpdateSecret99".to_string()));
+        let summary = s.redacted_summary();
+        assert!(!summary.contains("DevUpdateSecret99"));
+        assert!(summary.contains("MYSQL_PASSWORD=[MASQUÉ]"));
+        assert!(summary.contains("IANSEO_BACKUP_PICTURES=0"));
+
+        let catalog = custom_modules_catalog();
+        assert_eq!(catalog.len(), 13);
+        assert!(catalog.iter().any(|m| m.id == "SYNCHRO_FFTA"));
     }
 }
