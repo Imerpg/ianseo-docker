@@ -1,6 +1,8 @@
-# Git
+# Git & CI
 .git
+.github
 .gitignore
+.gitattributes
 
 # Docker
 Dockerfile
@@ -10,12 +12,12 @@ docker-compose.yml
 # Environment files
 .env
 .env.*
-!.env-prod
 
-# Documentation
+# Documentation & assets
 README.md
 LICENSE
 *.md
+assets/
 
 # IDE/Editor
 .idea
@@ -38,3 +40,4 @@ Thumbs.db
 
 # Project specific
 vendor/
+db_init/
