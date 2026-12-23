@@ -179,8 +179,12 @@ function load_state(string $statePath): array
 
 function save_state(string $statePath, array $state): bool
 {
-    ksort($state['competitions']);
-    $json = json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    ksort($state['competitions'], SORT_STRING);
+    $payload = [
+        'version' => 1,
+        'competitions' => (object) $state['competitions'],
+    ];
+    $json = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     if ($json === false) {
         log_msg('ERROR', 'failed to encode sync state JSON');
         return false;
@@ -309,6 +313,19 @@ ob_end_clean();
 
 $CFG->TRACE_QUERRIES = false;
 
+// Ensure uncaught exceptions / fatal errors are always logged despite Ianseo's config.php setting display_errors=off
+set_exception_handler(static function (Throwable $e): void {
+    log_msg('ERROR', 'unhandled ' . get_class($e) . ': ' . $e->getMessage() . ' at ' . basename($e->getFile()) . ':' . $e->getLine());
+    exit(1);
+});
+
+register_shutdown_function(static function (): void {
+    $err = error_get_last();
+    if ($err !== null && in_array($err['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR], true)) {
+        log_msg('ERROR', 'fatal PHP error: ' . $err['message'] . ' at ' . basename($err['file']) . ':' . $err['line']);
+    }
+});
+
 $compDir     = $backupRoot . '/competitions';
 $historyDir  = $backupRoot . '/history';
 $archivedDir = $backupRoot . '/archived';
@@ -361,97 +378,104 @@ if ($command === 'export') {
     $reason = $flags['reason'];
     $reasonSuffix = $reason !== '' ? "_{$reason}" : '';
 
-    foreach ($dbComps as $toCode => $info) {
-        $gara = export_tournament($info['id'], $withPictures);
-        if (!is_array($gara) || empty($gara['Tournament'])) {
-            log_msg('ERROR', "export_tournament() returned invalid data for '{$toCode}' (ToId={$info['id']})");
+    foreach ($dbComps as $rawCode => $info) {
+        $toCode = (string) $rawCode;
+        try {
+            $gara = export_tournament($info['id'], $withPictures);
+            if (!is_array($gara) || empty($gara['Tournament'])) {
+                log_msg('ERROR', "export_tournament() returned invalid data for '{$toCode}' (ToId={$info['id']})");
+                $errors++;
+                continue;
+            }
+
+            $serialized = serialize($gara);
+            $dataSha = hash('sha256', $serialized);
+            $canonicalName = canonical_filename($toCode);
+            $canonicalPath = $compDir . '/' . $canonicalName;
+            $safeBase = safe_code_base($toCode);
+
+            $prev = $state['competitions'][$toCode] ?? null;
+            $prevFileName = is_array($prev) ? (string) ($prev['file'] ?? $canonicalName) : $canonicalName;
+            $prevFilePath = $compDir . '/' . $prevFileName;
+
+            $sameData = is_array($prev)
+                && (($prev['data_sha256'] ?? '') === $dataSha)
+                && (($prev['with_pictures'] ?? null) === $withPictures);
+
+            $fileExistsOnDisk = is_file($prevFilePath) && filesize($prevFilePath) > 0;
+
+            if (!$flags['force'] && $sameData && $fileExistsOnDisk) {
+                $diskSha = hash_file('sha256', $prevFilePath);
+                if ($diskSha !== false && ($prev['file_sha256'] ?? '') !== $diskSha) {
+                    log_msg('INFO', "preserving externally modified competitions/{$prevFileName} for '{$toCode}' (DB unchanged — will be imported on next import/restart)");
+                }
+                $unchanged++;
+                continue;
+            }
+
+            $compressed = gzcompress($serialized, 9);
+            if ($compressed === false) {
+                log_msg('ERROR', "gzcompress() failed for '{$toCode}'");
+                $errors++;
+                continue;
+            }
+
+            // If a previous custom-named file exists for the same ToCode, move it into history
+            if ($prevFileName !== $canonicalName && is_file($prevFilePath)) {
+                $movedHist = $historyDir . '/' . $safeBase . '_' . gmdate('Ymd-His') . '_replaced.ianseo';
+                if (@rename($prevFilePath, $movedHist)) {
+                    sync_backup_ownership($movedHist);
+                }
+            }
+
+            if (!atomic_write($canonicalPath, $compressed)) {
+                $errors++;
+                continue;
+            }
+
+            // Save timestamped history snapshot & enforce retention
+            if ($keepHistory > 0) {
+                $histPath = $historyDir . '/' . $safeBase . '_' . gmdate('Ymd-His') . $reasonSuffix . '.ianseo';
+                if (is_file($histPath)) {
+                    $histPath = $historyDir . '/' . $safeBase . '_' . gmdate('Ymd-His') . '_' . mt_rand(100, 999) . $reasonSuffix . '.ianseo';
+                }
+                if (atomic_write($histPath, $compressed)) {
+                    prune_history($historyDir, $safeBase, $keepHistory);
+                }
+            }
+
+            $fileSha = hash('sha256', $compressed);
+            $state['competitions'][$toCode] = [
+                'file' => $canonicalName,
+                'file_sha256' => $fileSha,
+                'data_sha256' => $dataSha,
+                'with_pictures' => $withPictures,
+                'updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
+                'last_action' => $reason !== '' ? "export:{$reason}" : 'export',
+            ];
+            $stateDirty = true;
+            $exported++;
+
+            $sizeKb = round(strlen($compressed) / 1024, 1);
+            $reasonTag = $reason !== '' ? " [{$reason}]" : '';
+            log_msg('OK', "exported competition '{$toCode}' ({$sizeKb} KB) -> competitions/{$canonicalName}{$reasonTag}");
+        } catch (Throwable $e) {
+            log_msg('ERROR', "failed to export competition '{$toCode}': " . $e->getMessage());
             $errors++;
-            continue;
         }
-
-        $serialized = serialize($gara);
-        $dataSha = hash('sha256', $serialized);
-        $canonicalName = canonical_filename($toCode);
-        $canonicalPath = $compDir . '/' . $canonicalName;
-        $safeBase = safe_code_base($toCode);
-
-        $prev = $state['competitions'][$toCode] ?? null;
-        $prevFileName = is_array($prev) ? (string) ($prev['file'] ?? $canonicalName) : $canonicalName;
-        $prevFilePath = $compDir . '/' . $prevFileName;
-
-        $sameData = is_array($prev)
-            && (($prev['data_sha256'] ?? '') === $dataSha)
-            && (($prev['with_pictures'] ?? null) === $withPictures);
-
-        $fileExistsOnDisk = is_file($prevFilePath) && filesize($prevFilePath) > 0;
-
-        if (!$flags['force'] && $sameData && $fileExistsOnDisk) {
-            $diskSha = hash_file('sha256', $prevFilePath);
-            if ($diskSha !== false && ($prev['file_sha256'] ?? '') !== $diskSha) {
-                log_msg('INFO', "preserving externally modified competitions/{$prevFileName} for '{$toCode}' (DB unchanged — will be imported on next import/restart)");
-            }
-            $unchanged++;
-            continue;
-        }
-
-        $compressed = gzcompress($serialized, 9);
-        if ($compressed === false) {
-            log_msg('ERROR', "gzcompress() failed for '{$toCode}'");
-            $errors++;
-            continue;
-        }
-
-        // If a previous custom-named file exists for the same ToCode, move it into history
-        if ($prevFileName !== $canonicalName && is_file($prevFilePath)) {
-            $movedHist = $historyDir . '/' . $safeBase . '_' . gmdate('Ymd-His') . '_replaced.ianseo';
-            if (@rename($prevFilePath, $movedHist)) {
-                sync_backup_ownership($movedHist);
-            }
-        }
-
-        if (!atomic_write($canonicalPath, $compressed)) {
-            $errors++;
-            continue;
-        }
-
-        // Save timestamped history snapshot & enforce retention
-        if ($keepHistory > 0) {
-            $histPath = $historyDir . '/' . $safeBase . '_' . gmdate('Ymd-His') . $reasonSuffix . '.ianseo';
-            if (is_file($histPath)) {
-                $histPath = $historyDir . '/' . $safeBase . '_' . gmdate('Ymd-His') . '_' . mt_rand(100, 999) . $reasonSuffix . '.ianseo';
-            }
-            if (atomic_write($histPath, $compressed)) {
-                prune_history($historyDir, $safeBase, $keepHistory);
-            }
-        }
-
-        $fileSha = hash('sha256', $compressed);
-        $state['competitions'][$toCode] = [
-            'file' => $canonicalName,
-            'file_sha256' => $fileSha,
-            'data_sha256' => $dataSha,
-            'with_pictures' => $withPictures,
-            'updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
-            'last_action' => $reason !== '' ? "export:{$reason}" : 'export',
-        ];
-        $stateDirty = true;
-        $exported++;
-
-        $sizeKb = round(strlen($compressed) / 1024, 1);
-        $reasonTag = $reason !== '' ? " [{$reason}]" : '';
-        log_msg('OK', "exported competition '{$toCode}' ({$sizeKb} KB) -> competitions/{$canonicalName}{$reasonTag}");
     }
 
     // Archive competitions that were tracked previously but deleted from Ianseo
     if (!$flags['no-archive']) {
-        foreach (array_keys($state['competitions']) as $trackedCode) {
+        foreach (array_keys($state['competitions']) as $rawTrackedCode) {
+            $trackedCode = (string) $rawTrackedCode;
             if (isset($dbComps[$trackedCode])) {
                 continue;
             }
             $tracked = $state['competitions'][$trackedCode];
-            $trackedFile = $compDir . '/' . (string) ($tracked['file'] ?? canonical_filename((string) $trackedCode));
+            $trackedFile = $compDir . '/' . (string) ($tracked['file'] ?? canonical_filename($trackedCode));
             if (is_file($trackedFile)) {
-                $safeBase = safe_code_base((string) $trackedCode);
+                $safeBase = safe_code_base($trackedCode);
                 $archiveName = $safeBase . '_deleted_' . gmdate('Ymd-His') . '.ianseo';
                 $archivePath = $archivedDir . '/' . $archiveName;
                 if (@rename($trackedFile, $archivePath)) {
@@ -543,90 +567,96 @@ if ($command === 'import') {
         }
     }
 
-    foreach ($candidates as $toCode => $cand) {
+    foreach ($candidates as $rawCode => $cand) {
+        $toCode = (string) $rawCode;
         $filePath = $cand['path'];
         $fileName = basename($filePath);
-        $fileSha = hash_file('sha256', $filePath);
-        if ($fileSha === false) {
-            log_msg('ERROR', "cannot hash '{$fileName}'");
-            $errors++;
-            continue;
-        }
+        try {
+            $fileSha = hash_file('sha256', $filePath);
+            if ($fileSha === false) {
+                log_msg('ERROR', "cannot hash '{$fileName}'");
+                $errors++;
+                continue;
+            }
 
-        $existsInDb = isset($dbComps[$toCode]);
-        $prev = $state['competitions'][$toCode] ?? null;
+            $existsInDb = isset($dbComps[$toCode]);
+            $prev = $state['competitions'][$toCode] ?? null;
 
-        // Already in DB and backup file hasn't moved -> skip
-        if ($existsInDb && !$flags['force'] && is_array($prev) && (($prev['file_sha256'] ?? '') === $fileSha)) {
-            $skipped++;
-            continue;
-        }
+            // Already in DB and backup file hasn't moved -> skip
+            if ($existsInDb && !$flags['force'] && is_array($prev) && (($prev['file_sha256'] ?? '') === $fileSha)) {
+                $skipped++;
+                continue;
+            }
 
-        // Exists in DB, file changed (or untracked), and overwrite explicitly disabled
-        if ($existsInDb && !$allowOverwrite && !$flags['force']) {
-            log_msg('WARN', "competition '{$toCode}' already exists in DB and IANSEO_IMPORT_OVERWRITE=0 — skipping modified '{$fileName}'");
-            $skipped++;
-            continue;
-        }
+            // Exists in DB, file changed (or untracked), and overwrite explicitly disabled
+            if ($existsInDb && !$allowOverwrite && !$flags['force']) {
+                log_msg('WARN', "competition '{$toCode}' already exists in DB and IANSEO_IMPORT_OVERWRITE=0 — skipping modified '{$fileName}'");
+                $skipped++;
+                continue;
+            }
 
-        // Check Ianseo DB version compatibility before touching DB (string comparison matching Fun_TourDelete.php)
-        if ($cand['to_db_version'] !== '' && $currentDbVersion !== '' && strcmp($cand['to_db_version'], $currentDbVersion) > 0) {
-            log_msg(
-                'ERROR',
-                "cannot import '{$fileName}' ('{$toCode}'): archive DB version '{$cand['to_db_version']}' > current DB version '{$currentDbVersion}'"
-            );
-            $errors++;
-            continue;
-        }
+            // Check Ianseo DB version compatibility before touching DB (string comparison matching Fun_TourDelete.php)
+            if ($cand['to_db_version'] !== '' && $currentDbVersion !== '' && strcmp($cand['to_db_version'], $currentDbVersion) > 0) {
+                log_msg(
+                    'ERROR',
+                    "cannot import '{$fileName}' ('{$toCode}'): archive DB version '{$cand['to_db_version']}' > current DB version '{$currentDbVersion}'"
+                );
+                $errors++;
+                continue;
+            }
 
-        // Safety net: snapshot existing DB competition to history/ before replacing it
-        if ($existsInDb) {
-            $existingGara = export_tournament($dbComps[$toCode]['id'], $withPictures);
-            if (is_array($existingGara) && !empty($existingGara['Tournament'])) {
-                $snapCompressed = gzcompress(serialize($existingGara), 9);
-                if ($snapCompressed !== false) {
-                    $safeBase = safe_code_base($toCode);
-                    $snapName = $safeBase . '_' . gmdate('Ymd-His') . '_pre-import.ianseo';
-                    $snapPath = $historyDir . '/' . $snapName;
-                    if (atomic_write($snapPath, $snapCompressed)) {
-                        log_msg('INFO', "saved pre-import snapshot of existing '{$toCode}' -> history/{$snapName}");
-                        if ($keepHistory > 0) {
-                            prune_history($historyDir, $safeBase, $keepHistory);
+            // Safety net: snapshot existing DB competition to history/ before replacing it
+            if ($existsInDb) {
+                $existingGara = export_tournament($dbComps[$toCode]['id'], $withPictures);
+                if (is_array($existingGara) && !empty($existingGara['Tournament'])) {
+                    $snapCompressed = gzcompress(serialize($existingGara), 9);
+                    if ($snapCompressed !== false) {
+                        $safeBase = safe_code_base($toCode);
+                        $snapName = $safeBase . '_' . gmdate('Ymd-His') . '_pre-import.ianseo';
+                        $snapPath = $historyDir . '/' . $snapName;
+                        if (atomic_write($snapPath, $snapCompressed)) {
+                            log_msg('INFO', "saved pre-import snapshot of existing '{$toCode}' -> history/{$snapName}");
+                            if ($keepHistory > 0) {
+                                prune_history($historyDir, $safeBase, $keepHistory);
+                            }
                         }
                     }
                 }
             }
-        }
 
-        $newTourId = tour_import($filePath);
-        if (!$newTourId) {
-            log_msg('ERROR', "tour_import() failed for '{$fileName}' ('{$toCode}')");
+            $newTourId = tour_import($filePath);
+            if (!$newTourId) {
+                log_msg('ERROR', "tour_import() failed for '{$fileName}' ('{$toCode}')");
+                $errors++;
+                continue;
+            }
+
+            fix_media_permissions($installDir);
+
+            // Compute post-import DB fingerprint so the next periodic backup won't needlessly re-export
+            $postGara = export_tournament((int) $newTourId, $withPictures);
+            $postDataSha = is_array($postGara) ? hash('sha256', serialize($postGara)) : '';
+
+            $state['competitions'][$toCode] = [
+                'file' => $fileName,
+                'file_sha256' => $fileSha,
+                'data_sha256' => $postDataSha,
+                'with_pictures' => $withPictures,
+                'updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
+                'last_action' => $existsInDb ? 'reimport' : 'import',
+            ];
+            $stateDirty = true;
+
+            if ($existsInDb) {
+                $updated++;
+                log_msg('OK', "re-imported modified competition '{$toCode}' from competitions/{$fileName} (ToId={$newTourId})");
+            } else {
+                $imported++;
+                log_msg('OK', "imported competition '{$toCode}' from competitions/{$fileName} (ToId={$newTourId})");
+            }
+        } catch (Throwable $e) {
+            log_msg('ERROR', "failed to import '{$fileName}' ('{$toCode}'): " . $e->getMessage());
             $errors++;
-            continue;
-        }
-
-        fix_media_permissions($installDir);
-
-        // Compute post-import DB fingerprint so the next periodic backup won't needlessly re-export
-        $postGara = export_tournament((int) $newTourId, $withPictures);
-        $postDataSha = is_array($postGara) ? hash('sha256', serialize($postGara)) : '';
-
-        $state['competitions'][$toCode] = [
-            'file' => $fileName,
-            'file_sha256' => $fileSha,
-            'data_sha256' => $postDataSha,
-            'with_pictures' => $withPictures,
-            'updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
-            'last_action' => $existsInDb ? 'reimport' : 'import',
-        ];
-        $stateDirty = true;
-
-        if ($existsInDb) {
-            $updated++;
-            log_msg('OK', "re-imported modified competition '{$toCode}' from competitions/{$fileName} (ToId={$newTourId})");
-        } else {
-            $imported++;
-            log_msg('OK', "imported competition '{$toCode}' from competitions/{$fileName} (ToId={$newTourId})");
         }
     }
 
@@ -665,7 +695,7 @@ foreach ($compFiles as $fp) {
     }
 }
 
-$allCodes = array_unique(array_merge(array_keys($dbComps), array_keys($fileByCode)));
+$allCodes = array_unique(array_map('strval', array_merge(array_keys($dbComps), array_keys($fileByCode))));
 sort($allCodes, SORT_STRING);
 
 echo "Ianseo Competition Backup Status\n";
@@ -684,7 +714,8 @@ if (count($allCodes) === 0) {
 printf("%-20s %-18s %-28s %s\n", 'CODE', 'STATE', 'BACKUP FILE', 'SIZE');
 printf("%-20s %-18s %-28s %s\n", str_repeat('-', 20), str_repeat('-', 18), str_repeat('-', 28), str_repeat('-', 10));
 
-foreach ($allCodes as $code) {
+foreach ($allCodes as $rawCode) {
+    $code = (string) $rawCode;
     $inDb = isset($dbComps[$code]);
     $hasFile = isset($fileByCode[$code]);
     $prev = $state['competitions'][$code] ?? null;
