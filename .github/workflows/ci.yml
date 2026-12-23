@@ -97,8 +97,9 @@ jobs:
           }
 
           # 1. Create a test competition directly in Tournament matching current DBUpdate version
+          #    (SET SESSION sql_mode='' matches Ianseo's own DB layer so newer columns added by auto-update don't break the fixture)
           db_ver=$(db_query "SELECT ParValue FROM Parameters WHERE ParId='DBUpdate';")
-          db_query "INSERT INTO Tournament (ToType, ToCode, ToName, ToNameShort, ToCommitee, ToComDescr, ToWhere, ToVenue, ToCountry, ToWhenFrom, ToWhenTo, ToPrintLang, ToImgL, ToImgR, ToImgB, ToImgB2, ToBlock, ToTypeName, ToTypeSubRule, ToNumDist, ToNumEnds, ToMaxDistScore, ToMaxFinIndScore, ToMaxFinTeamScore, ToGolds, ToXNine, ToCollation, ToOptions, ToRecCode, ToDbVersion) VALUES (1, 'CITEST01', 'CI Backup Test v1', 'CI v1', 'FR', 'Test Club', 'Paris', 'Gymnase', 'FRA', '2026-06-01', '2026-06-02', 'fr', '', '', '', '', 0, 'Type_FITA', '', 4, 12, 360, 150, 240, '10+X', 'X', '', '', '', '${db_ver}');"
+          db_query "SET SESSION sql_mode=''; INSERT INTO Tournament (ToType, ToCode, ToName, ToNameShort, ToCommitee, ToComDescr, ToWhere, ToVenue, ToCountry, ToWhenFrom, ToWhenTo, ToPrintLang, ToDbVersion) VALUES (1, 'CITEST01', 'CI Backup Test v1', 'CI v1', 'FR', 'Test Club', 'Paris', 'Gymnase', 'FRA', '2026-06-01', '2026-06-02', 'fr', '${db_ver}');"
 
           # 2. Export and verify .ianseo archive, history snapshot, and in-sync status
           docker compose exec -T web ianseo-backup export
@@ -161,4 +162,4 @@ jobs:
         if: always()
         run: |
           docker compose down -v
-          rm -rf backups
+          rm -rf backups/competitions backups/history backups/archived backups/.sync_state.json
