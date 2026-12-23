@@ -3,13 +3,16 @@
   import logoUrl from "./assets/logo.svg";
   import { getDashboardSnapshot, resetWorkspaceSelection } from "./lib/api";
   import { normalizeAppError, type AppError, type DashboardSnapshot } from "./lib/types";
+  import Backups from "./components/Backups.svelte";
   import Dashboard from "./components/Dashboard.svelte";
   import ErrorCard from "./components/ErrorCard.svelte";
   import Logs from "./components/Logs.svelte";
+  import Reset from "./components/Reset.svelte";
   import Settings, { type SettingsSection } from "./components/Settings.svelte";
+  import Update from "./components/Update.svelte";
   import Wizard from "./components/Wizard.svelte";
 
-  type ActiveTab = "dashboard" | "logs" | "settings";
+  type ActiveTab = "dashboard" | "update" | "backups" | "logs" | "settings" | "reset";
 
   let snapshot = $state<DashboardSnapshot | null>(null);
   let loading = $state(true);
@@ -82,11 +85,19 @@
       >
         Tableau de bord
       </button>
-      <button type="button" class="nav-tab nav-tab--soon" disabled>
-        Mise à jour <span class="tag-soon">Phase 3</span>
+      <button
+        type="button"
+        class={["nav-tab", activeTab === "update" && "nav-tab--active"]}
+        onclick={() => (activeTab = "update")}
+      >
+        Mise à jour
       </button>
-      <button type="button" class="nav-tab nav-tab--soon" disabled>
-        Sauvegardes <span class="tag-soon">Phase 3</span>
+      <button
+        type="button"
+        class={["nav-tab", activeTab === "backups" && "nav-tab--active"]}
+        onclick={() => (activeTab = "backups")}
+      >
+        Sauvegardes
       </button>
       <button
         type="button"
@@ -101,6 +112,17 @@
         onclick={() => (activeTab = "settings")}
       >
         Réglages
+      </button>
+      <button
+        type="button"
+        class={[
+          "nav-tab",
+          "nav-tab--danger",
+          activeTab === "reset" && "nav-tab--danger-active",
+        ]}
+        onclick={() => (activeTab = "reset")}
+      >
+        Réinitialisation
       </button>
     </nav>
   {/if}
@@ -128,6 +150,18 @@
           onOpenLogs={() => (activeTab = "logs")}
           onOpenSecuritySettings={openSecuritySettings}
         />
+      {:else if activeTab === "update"}
+        <Update
+          {snapshot}
+          onUpdated={(next) => (snapshot = next)}
+          onOpenLogs={() => (activeTab = "logs")}
+        />
+      {:else if activeTab === "backups"}
+        <Backups
+          {snapshot}
+          onSnapshotUpdated={(next) => (snapshot = next)}
+          onOpenLogs={() => (activeTab = "logs")}
+        />
       {:else if activeTab === "logs"}
         <Logs {snapshot} />
       {:else if activeTab === "settings"}
@@ -135,6 +169,12 @@
           {snapshot}
           initialSection={settingsSection}
           onUpdated={(next) => (snapshot = next)}
+          onOpenLogs={() => (activeTab = "logs")}
+        />
+      {:else if activeTab === "reset"}
+        <Reset
+          {snapshot}
+          onResetComplete={(next) => (snapshot = next)}
           onOpenLogs={() => (activeTab = "logs")}
         />
       {/if}
