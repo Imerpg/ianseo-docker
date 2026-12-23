@@ -2,6 +2,7 @@ pub mod commands;
 pub mod config;
 pub mod docker;
 pub mod errors;
+pub mod logs;
 pub mod network;
 pub mod state;
 pub mod workspace;
