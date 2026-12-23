@@ -10,3 +10,12 @@ backups/*
 Thumbs.db
 .idea/
 .vscode/
+
+# Desktop app (Tauri v2)
+desktop/node_modules/
+desktop/dist/
+desktop/.svelte-kit/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/src-tauri/resources/stack/
+*.local

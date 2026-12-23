@@ -1,0 +1,130 @@
+pub mod backup;
+pub mod commands;
+pub mod config;
+pub mod docker;
+pub mod errors;
+pub mod logs;
+pub mod network;
+pub mod state;
+pub mod workspace;
+
+use std::path::PathBuf;
+use tauri::Manager;
+
+use crate::state::AppRuntimeState;
+use crate::workspace::{load_preferences_from, preferences_file_path};
+
+fn resolve_embedded_stack_dir(app: &tauri::App) -> PathBuf {
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let candidate = res_dir.join("resources").join("stack");
+        if candidate.is_dir() {
+            return candidate;
+        }
+        let direct = res_dir.join("stack");
+        if direct.is_dir() {
+            return direct;
+        }
+    }
+    // Development fallback when running via `cargo tauri dev`
+    let manifest_stack = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("stack");
+    if manifest_stack.is_dir() {
+        return manifest_stack;
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init());
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = {
+        let mut updater_builder = tauri_plugin_updater::Builder::new();
+        if let Some(pubkey) = option_env!("TAURI_UPDATER_PUBKEY").map(str::trim).filter(|k| !k.is_empty()) {
+            updater_builder = updater_builder.pubkey(pubkey);
+        }
+        builder
+            .plugin(tauri_plugin_process::init())
+            .plugin(updater_builder.build())
+    };
+
+    builder
+        .setup(|app| {
+            let prefs = load_preferences_from(&preferences_file_path());
+            let embedded_dir = resolve_embedded_stack_dir(app);
+            app.manage(AppRuntimeState::new(prefs, embedded_dir));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_default_workspace_dir,
+            commands::inspect_workspace_dir,
+            commands::check_docker_status,
+            commands::launch_docker,
+            commands::check_port_availability,
+            commands::recommend_port,
+            commands::generate_passwords,
+            commands::get_dashboard_snapshot,
+            commands::setup_new_workspace,
+            commands::adopt_workspace,
+            commands::reset_workspace_selection,
+            commands::start_stack,
+            commands::stop_stack,
+            commands::restart_stack,
+            commands::apply_port_fix,
+            commands::restore_env_backup,
+            commands::get_custom_modules_catalog,
+            commands::save_env_settings,
+            commands::rotate_database_passwords,
+            commands::start_log_stream,
+            commands::stop_log_stream,
+            commands::get_buffered_logs,
+            commands::clear_buffered_logs,
+            commands::export_diagnostic_report,
+            commands::toggle_offline_mode,
+            commands::update_ianseo_now,
+            commands::rebuild_server_stack,
+            commands::reinstall_ianseo_version,
+            commands::get_backup_overview,
+            commands::run_competition_export,
+            commands::import_competition_file,
+            commands::restore_competition_snapshot,
+            commands::export_sql_dump,
+            commands::restore_sql_dump,
+            commands::reset_stack,
+            commands::get_app_version,
+            commands::check_app_update,
+            commands::install_app_update,
+            commands::get_stack_backups,
+            commands::rollback_server_stack,
+        ])
+        .run(tauri::generate_context!())
+        .expect("erreur lors du lancement de l'application Ianseo Docker");
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod tests {
+    #[test]
+    fn tauri_conf_contains_valid_updater_plugin_config() {
+        let raw = include_str!("../tauri.conf.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).expect("tauri.conf.json must be valid JSON");
+        let updater_val = parsed
+            .pointer("/plugins/updater")
+            .cloned()
+            .expect("plugins.updater must be present in tauri.conf.json");
+        let cfg: tauri_plugin_updater::Config = serde_json::from_value(updater_val)
+            .expect("plugins.updater must deserialize into tauri_plugin_updater::Config");
+        assert!(
+            !cfg.endpoints.is_empty(),
+            "plugins.updater.endpoints should configure the GitHub Releases manifest URL"
+        );
+    }
+}

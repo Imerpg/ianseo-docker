@@ -1,0 +1,1994 @@
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+use tauri::{AppHandle, Emitter, State};
+
+use crate::backup::{
+    archive_active_competitions_for_reset, parse_ianseo_backup_status, restore_local_backup_file,
+    scan_local_backups, stage_ianseo_file_for_import, validate_sql_restore_file, BackupOverview,
+};
+use crate::config::{
+    custom_modules_catalog, generate_strong_password, load_settings_from_workspace,
+    save_settings_to_workspace, validate_password_value, write_env_atomic, CustomModuleInfo,
+    EnvSettings, DEFAULT_PASSWORD_LEN,
+};
+use crate::docker::{
+    check_docker, cleanup_custom_modules, execute_mysql_password_rotation, get_compose_services,
+    has_existing_db_volume, launch_docker_desktop, locate_docker_binary, remove_ianseo_config_inc,
+    remove_named_volume, run_compose_streaming, run_compose_watching_web_logs,
+    run_ianseo_backup_cmd, run_mysql_restore_from_file, run_mysqldump_to_file, ComposeRunOptions,
+    DockerDiagnostics, MysqlRotationOptions, ProgressEvent, SqlDumpOptions, SqlRestoreOptions,
+};
+use crate::errors::AppError;
+use crate::logs::{build_diagnostic_report, DiagnosticContext, LogEntry, LOG_EVENT_NAME};
+use crate::network::{
+    check_port, detect_lan_addresses, find_first_free_port, format_ianseo_url,
+    recommend_initial_port, PortCheckResult,
+};
+use crate::state::{compute_lifecycle_state, AppRuntimeState, DashboardSnapshot};
+use crate::workspace::{
+    default_workspace_dir, deploy_embedded_stack, inspect_workspace, list_stack_backups,
+    preferences_file_path, resolve_backup_dir, resolve_compose_project_name, restore_stack_backup,
+    save_preferences_to, validate_existing_workspace, StackBackupEntry, WorkspaceInspection,
+};
+
+pub const PROGRESS_EVENT_NAME: &str = "stack-progress";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedPasswords {
+    pub mysql_password: String,
+    pub mysql_root_password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupNewWorkspaceInput {
+    pub target_dir: String,
+    pub settings: EnvSettings,
+}
+
+fn emit_progress(app: &AppHandle, event: ProgressEvent) {
+    let _ = app.emit(PROGRESS_EVENT_NAME, event);
+}
+
+async fn resolve_workspace_path(state: &AppRuntimeState) -> Result<PathBuf, AppError> {
+    let prefs = state.preferences.read().await;
+    prefs
+        .workspace_path
+        .as_ref()
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            AppError::workspace("Aucun dossier d'installation n'est encore configuré.")
+        })
+}
+
+async fn build_dashboard_snapshot(state: &AppRuntimeState) -> DashboardSnapshot {
+    let prefs = state.preferences.read().await.clone();
+    let active_operation = state.active_operation.read().await.clone();
+    let last_error = state.last_error.read().await.clone();
+
+    let docker = check_docker(prefs.custom_docker_path.as_deref()).await;
+
+    let workspace_path = prefs.workspace_path.as_deref().map(PathBuf::from);
+    let embedded_ref = if state.embedded_stack_dir.is_dir() {
+        Some(state.embedded_stack_dir.as_path())
+    } else {
+        None
+    };
+
+    let workspace = workspace_path
+        .as_deref()
+        .map(|p| inspect_workspace(p, embedded_ref));
+
+    let settings = workspace_path
+        .as_deref()
+        .and_then(|p| load_settings_from_workspace(p).ok())
+        .map(|(s, _)| s)
+        .unwrap_or_default();
+
+    let security_warnings = settings.security_warnings();
+    let local_url = format_ianseo_url("localhost", settings.web_port);
+    let lan_addresses = if security_warnings.exposed_on_lan {
+        detect_lan_addresses(settings.web_port)
+    } else {
+        Vec::new()
+    };
+
+    let (services, has_existing_db_volume_flag) = match (
+        workspace_path.as_deref(),
+        docker.docker_path.as_deref(),
+        docker.daemon_running && docker.compose_v2_available,
+    ) {
+        (Some(ws), Some(bin), true) if ws.is_dir() => {
+            let docker_bin = PathBuf::from(bin);
+            let svcs = get_compose_services(&docker_bin, ws)
+                .await
+                .unwrap_or_default();
+            let project_name = workspace
+                .as_ref()
+                .map(|w| w.compose_project_name.as_str())
+                .unwrap_or("ianseo-docker");
+            let has_vol = has_existing_db_volume(&docker_bin, project_name).await;
+            (svcs, has_vol)
+        }
+        _ => (Vec::new(), false),
+    };
+
+    let effective_error = last_error.or_else(|| docker.error.clone());
+    let has_workspace = workspace
+        .as_ref()
+        .map(|w| w.is_valid_stack)
+        .unwrap_or(false);
+    let lifecycle = compute_lifecycle_state(
+        has_workspace,
+        &docker,
+        active_operation.as_ref(),
+        &services,
+        effective_error.is_some(),
+    );
+
+    DashboardSnapshot {
+        lifecycle,
+        active_operation,
+        workspace,
+        settings,
+        security_warnings,
+        docker,
+        services,
+        has_existing_db_volume: has_existing_db_volume_flag,
+        local_url,
+        lan_addresses,
+        last_error: effective_error,
+    }
+}
+
+#[tauri::command]
+pub fn get_default_workspace_dir() -> String {
+    default_workspace_dir().display().to_string()
+}
+
+#[tauri::command]
+pub fn inspect_workspace_dir(
+    path: String,
+    state: State<'_, AppRuntimeState>,
+) -> WorkspaceInspection {
+    let embedded_ref = if state.embedded_stack_dir.is_dir() {
+        Some(state.embedded_stack_dir.as_path())
+    } else {
+        None
+    };
+    inspect_workspace(&PathBuf::from(path), embedded_ref)
+}
+
+#[tauri::command]
+pub async fn check_docker_status(state: State<'_, AppRuntimeState>) -> Result<DockerDiagnostics, AppError> {
+    let custom = state.preferences.read().await.custom_docker_path.clone();
+    Ok(check_docker(custom.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn launch_docker() -> Result<(), AppError> {
+    launch_docker_desktop().await
+}
+
+#[tauri::command]
+pub fn check_port_availability(bind_address: String, port: u16) -> PortCheckResult {
+    check_port(&bind_address, port)
+}
+
+#[tauri::command]
+pub fn recommend_port(bind_address: String) -> u16 {
+    recommend_initial_port(&bind_address)
+}
+
+#[tauri::command]
+pub fn generate_passwords() -> GeneratedPasswords {
+    GeneratedPasswords {
+        mysql_password: generate_strong_password(DEFAULT_PASSWORD_LEN),
+        mysql_root_password: generate_strong_password(DEFAULT_PASSWORD_LEN),
+    }
+}
+
+#[tauri::command]
+pub async fn get_dashboard_snapshot(state: State<'_, AppRuntimeState>) -> Result<DashboardSnapshot, AppError> {
+    Ok(build_dashboard_snapshot(&state).await)
+}
+
+#[tauri::command]
+pub async fn setup_new_workspace(
+    input: SetupNewWorkspaceInput,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    input.settings.validate().map_err(AppError::validation)?;
+
+    let port_check = check_port(&input.settings.web_bind_address, input.settings.web_port);
+    if !port_check.available {
+        return Err(if port_check.permission_denied {
+            AppError::port_permission_denied(
+                input.settings.web_port,
+                port_check.suggested_port,
+                None,
+            )
+        } else {
+            AppError::port_in_use(input.settings.web_port, port_check.suggested_port, None)
+        });
+    }
+
+    let target = PathBuf::from(input.target_dir.trim());
+    if input.target_dir.trim().is_empty() {
+        return Err(AppError::validation(
+            "Veuillez choisir un dossier d'installation valide.",
+        ));
+    }
+
+    let report = deploy_embedded_stack(&state.embedded_stack_dir, &target)
+        .map_err(AppError::workspace)?;
+    save_settings_to_workspace(&target, &input.settings).map_err(AppError::workspace)?;
+
+    {
+        let mut prefs = state.preferences.write().await;
+        prefs.workspace_path = Some(target.display().to_string());
+        prefs.adopted_existing = false;
+        prefs.deployed_stack_hash = Some(report.stack_hash);
+        save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
+    }
+
+    *state.last_error.write().await = None;
+    Ok(build_dashboard_snapshot(&state).await)
+}
+
+#[tauri::command]
+pub async fn adopt_workspace(
+    path: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    let dir = PathBuf::from(path.trim());
+    let embedded_ref = if state.embedded_stack_dir.is_dir() {
+        Some(state.embedded_stack_dir.as_path())
+    } else {
+        None
+    };
+    validate_existing_workspace(&dir, embedded_ref).map_err(AppError::workspace)?;
+
+    {
+        let mut prefs = state.preferences.write().await;
+        prefs.workspace_path = Some(dir.display().to_string());
+        prefs.adopted_existing = true;
+        save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
+    }
+
+    *state.last_error.write().await = None;
+    Ok(build_dashboard_snapshot(&state).await)
+}
+
+#[tauri::command]
+pub async fn reset_workspace_selection(state: State<'_, AppRuntimeState>) -> Result<(), AppError> {
+    let _guard = state
+        .try_begin_operation("switch", "Changement de dossier")
+        .await?;
+    {
+        let mut prefs = state.preferences.write().await;
+        prefs.workspace_path = None;
+        prefs.adopted_existing = false;
+        save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
+    }
+    state.finish_operation(None).await;
+    Ok(())
+}
+
+async fn ensure_docker_ready(state: &AppRuntimeState) -> Result<PathBuf, AppError> {
+    let custom = state.preferences.read().await.custom_docker_path.clone();
+    let diag = check_docker(custom.as_deref()).await;
+    if let Some(err) = diag.error {
+        return Err(err);
+    }
+    locate_docker_binary(custom.as_deref()).ok_or_else(AppError::docker_missing)
+}
+
+#[tauri::command]
+pub async fn start_stack(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    let _guard = state
+        .try_begin_operation("build", "Démarrage d'Ianseo")
+        .await?;
+
+    let result: Result<(), AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let docker_bin = ensure_docker_ready(&state).await?;
+        let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+        let secrets = settings.secret_values();
+
+        // Only pre-check the port when the `web` container is not already running and holding it.
+        let existing_services = get_compose_services(&docker_bin, &ws)
+            .await
+            .unwrap_or_default();
+        let web_running = existing_services
+            .iter()
+            .any(|s| s.service == "web" && s.state == "running");
+        if !web_running {
+            let port_check = check_port(&settings.web_bind_address, settings.web_port);
+            if !port_check.available {
+                return Err(if port_check.permission_denied {
+                    AppError::port_permission_denied(
+                        settings.web_port,
+                        port_check.suggested_port,
+                        None,
+                    )
+                } else {
+                    AppError::port_in_use(settings.web_port, port_check.suggested_port, None)
+                });
+            }
+        }
+
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "start".to_string(),
+                step_index: 1,
+                total_steps: 5,
+                percent: 10,
+                label: "Préparation de l'environnement Ianseo…".to_string(),
+                detail_line: None,
+            },
+        );
+
+        let fallback_port = find_first_free_port(&settings.web_bind_address, 8080);
+        let app_clone = app.clone();
+        run_compose_streaming(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &["up", "-d", "--build", "--wait", "--wait-timeout", "360"],
+                operation: "start",
+                configured_port: Some(settings.web_port),
+                fallback_port: Some(fallback_port),
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_clone, ev),
+        )
+        .await?;
+
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            state.finish_operation(None).await;
+            Ok(build_dashboard_snapshot(&state).await)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn stop_stack(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    let _guard = state
+        .try_begin_operation("stop", "Arrêt d'Ianseo et sauvegarde finale")
+        .await?;
+
+    let result: Result<(), AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let docker_bin = ensure_docker_ready(&state).await?;
+        let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+        let secrets = settings.secret_values();
+
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "stop".to_string(),
+                step_index: 1,
+                total_steps: 5,
+                percent: 25,
+                label: "Sauvegarde finale des compétitions et arrêt en cours…".to_string(),
+                detail_line: None,
+            },
+        );
+
+        let app_clone = app.clone();
+        run_compose_streaming(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &["down"],
+                operation: "stop",
+                configured_port: Some(settings.web_port),
+                fallback_port: None,
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_clone, ev),
+        )
+        .await?;
+
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            state.finish_operation(None).await;
+            Ok(build_dashboard_snapshot(&state).await)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn restart_stack(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    let _guard = state
+        .try_begin_operation("restart", "Redémarrage d'Ianseo")
+        .await?;
+
+    let result: Result<(), AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let docker_bin = ensure_docker_ready(&state).await?;
+        let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+        let secrets = settings.secret_values();
+
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "restart".to_string(),
+                step_index: 1,
+                total_steps: 5,
+                percent: 20,
+                label: "Redémarrage du serveur Ianseo et de la base de données…".to_string(),
+                detail_line: None,
+            },
+        );
+
+        let fallback_port = find_first_free_port(&settings.web_bind_address, 8080);
+        let app_clone = app.clone();
+        run_compose_streaming(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &["restart"],
+                operation: "restart",
+                configured_port: Some(settings.web_port),
+                fallback_port: Some(fallback_port),
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_clone, ev),
+        )
+        .await?;
+
+        // Wait until healthchecks report ready again
+        let app_clone_wait = app.clone();
+        run_compose_streaming(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &["up", "-d", "--no-build", "--wait", "--wait-timeout", "360"],
+                operation: "restart",
+                configured_port: Some(settings.web_port),
+                fallback_port: Some(fallback_port),
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_clone_wait, ev),
+        )
+        .await?;
+
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            state.finish_operation(None).await;
+            Ok(build_dashboard_snapshot(&state).await)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+/// One-click remediation when `WEB_PORT` is occupied or requires admin privileges.
+#[tauri::command]
+pub async fn apply_port_fix(
+    new_port: u16,
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    let ws = resolve_workspace_path(&state).await?;
+    let (mut settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+    settings.web_port = new_port;
+    save_settings_to_workspace(&ws, &settings).map_err(AppError::workspace)?;
+    start_stack(app, state).await
+}
+
+/// One-click remediation when `.env` credentials were changed out of sync with MySQL.
+#[tauri::command]
+pub async fn restore_env_backup(
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    let ws = resolve_workspace_path(&state).await?;
+    let bak = ws.join(".env.bak");
+    if !bak.is_file() {
+        return Err(AppError::workspace(
+            "Aucune copie de secours .env.bak n'a été trouvée dans ce dossier.",
+        ));
+    }
+    let content = fs::read_to_string(&bak)
+        .map_err(|e| AppError::workspace(format!("Impossible de lire .env.bak : {e}")))?;
+    write_env_atomic(&ws.join(".env"), &content).map_err(AppError::workspace)?;
+    *state.last_error.write().await = None;
+    Ok(build_dashboard_snapshot(&state).await)
+}
+
+#[tauri::command]
+pub fn get_custom_modules_catalog() -> Vec<CustomModuleInfo> {
+    custom_modules_catalog()
+}
+
+/// Save `.env` settings losslessly and optionally apply them immediately via `docker compose up -d`.
+/// Protects MySQL credentials once `db_volume` exists and cleans up `Modules/Custom` when changing
+/// or disabling `IANSEO_MODULES`.
+#[tauri::command]
+pub async fn save_env_settings(
+    settings: EnvSettings,
+    apply_now: bool,
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    settings.validate().map_err(AppError::validation)?;
+
+    let _guard = state
+        .try_begin_operation("settings", "Enregistrement des réglages")
+        .await?;
+
+    let result: Result<(), AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let (current, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+
+        let custom = state.preferences.read().await.custom_docker_path.clone();
+        let docker_diag = check_docker(custom.as_deref()).await;
+        let docker_bin = locate_docker_binary(custom.as_deref());
+        let project_name = resolve_compose_project_name(&ws);
+
+        let has_db_vol = match (&docker_bin, docker_diag.daemon_running) {
+            (Some(bin), true) => has_existing_db_volume(bin, &project_name).await,
+            _ => false,
+        };
+
+        if has_db_vol && settings.mysql_credentials_differ(&current) {
+            return Err(AppError::validation(
+                "La base de données est déjà initialisée. Utilisez le bouton « Changer les mots de passe en sécurité » pour modifier les identifiants MySQL sans couper l'accès à vos données.",
+            ));
+        }
+
+        if apply_now && settings.web_port != current.web_port {
+            let port_check = check_port(&settings.web_bind_address, settings.web_port);
+            if !port_check.available {
+                return Err(if port_check.permission_denied {
+                    AppError::port_permission_denied(
+                        settings.web_port,
+                        port_check.suggested_port,
+                        None,
+                    )
+                } else {
+                    AppError::port_in_use(settings.web_port, port_check.suggested_port, None)
+                });
+            }
+        }
+
+        save_settings_to_workspace(&ws, &settings).map_err(AppError::workspace)?;
+
+        if apply_now && docker_diag.daemon_running && docker_diag.compose_v2_available {
+            if let Some(bin) = docker_bin {
+                let svcs = get_compose_services(&bin, &ws).await.unwrap_or_default();
+                let web_running = svcs.iter().any(|s| s.service == "web" && s.state == "running");
+                let any_running = svcs.iter().any(|s| s.state == "running");
+                let secrets = settings.secret_values();
+
+                if any_running {
+                    let modules_changed = settings.ianseo_modules != current.ianseo_modules;
+                    if web_running && modules_changed && current.ianseo_modules != "none" {
+                        emit_progress(
+                            &app,
+                            ProgressEvent {
+                                operation: "settings".to_string(),
+                                step_index: 2,
+                                total_steps: 5,
+                                percent: 35,
+                                label: "Nettoyage des anciens modules complémentaires…".to_string(),
+                                detail_line: None,
+                            },
+                        );
+                        cleanup_custom_modules(&bin, &ws, &secrets).await?;
+                    }
+
+                    emit_progress(
+                        &app,
+                        ProgressEvent {
+                            operation: "settings".to_string(),
+                            step_index: 3,
+                            total_steps: 5,
+                            percent: 60,
+                            label: "Application des nouveaux réglages sur le serveur…".to_string(),
+                            detail_line: None,
+                        },
+                    );
+
+                    let fallback_port = find_first_free_port(&settings.web_bind_address, 8080);
+                    let app_clone = app.clone();
+                    run_compose_streaming(
+                        ComposeRunOptions {
+                            docker_bin: &bin,
+                            workspace_dir: &ws,
+                            args: &["up", "-d", "--no-build", "--wait", "--wait-timeout", "360"],
+                            operation: "settings",
+                            configured_port: Some(settings.web_port),
+                            fallback_port: Some(fallback_port),
+                            secrets: &secrets,
+                        },
+                        move |ev| emit_progress(&app_clone, ev),
+                    )
+                    .await?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            state.finish_operation(None).await;
+            Ok(build_dashboard_snapshot(&state).await)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+/// Safely rotate `MYSQL_PASSWORD` and `MYSQL_ROOT_PASSWORD` on a running stack:
+/// 1. Execute `ALTER USER` in MySQL (secrets sent via env & stdin only).
+/// 2. Atomically save `.env` (preserving `.env.bak`).
+/// 3. Delete `Common/config.inc.php` in `web` and recreate `web` so `web_prep.sh` regenerates it.
+#[tauri::command]
+pub async fn rotate_database_passwords(
+    new_mysql_password: String,
+    new_root_password: String,
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    validate_password_value("Le nouveau mot de passe applicatif MySQL", &new_mysql_password)
+        .map_err(AppError::validation)?;
+    validate_password_value(
+        "Le nouveau mot de passe administrateur MySQL",
+        &new_root_password,
+    )
+    .map_err(AppError::validation)?;
+
+    let _guard = state
+        .try_begin_operation("rotate-passwords", "Changement sécurisé des mots de passe")
+        .await?;
+
+    let result: Result<(), AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let docker_bin = ensure_docker_ready(&state).await?;
+        let (current, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+
+        let svcs = get_compose_services(&docker_bin, &ws).await?;
+        let db_running = svcs.iter().any(|s| s.service == "db" && s.state == "running");
+        let web_running = svcs.iter().any(|s| s.service == "web" && s.state == "running");
+        if !db_running || !web_running {
+            return Err(AppError::validation(
+                "Démarrez d'abord Ianseo depuis le tableau de bord avant de changer les mots de passe de la base de données.",
+            ));
+        }
+
+        let mut secrets = current.secret_values();
+        secrets.push(new_mysql_password.clone());
+        secrets.push(new_root_password.clone());
+
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "rotate-passwords".to_string(),
+                step_index: 1,
+                total_steps: 5,
+                percent: 25,
+                label: "Mise à jour des mots de passe dans la base de données…".to_string(),
+                detail_line: None,
+            },
+        );
+
+        execute_mysql_password_rotation(MysqlRotationOptions {
+            docker_bin: &docker_bin,
+            workspace_dir: &ws,
+            current_root_password: &current.mysql_root_password,
+            mysql_user: &current.mysql_user,
+            new_user_password: &new_mysql_password,
+            new_root_password: &new_root_password,
+            secrets: &secrets,
+        })
+        .await?;
+
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "rotate-passwords".to_string(),
+                step_index: 2,
+                total_steps: 5,
+                percent: 50,
+                label: "Enregistrement sécurisé du fichier .env…".to_string(),
+                detail_line: None,
+            },
+        );
+
+        let mut updated = current.clone();
+        updated.mysql_password = new_mysql_password;
+        updated.mysql_root_password = new_root_password;
+        save_settings_to_workspace(&ws, &updated).map_err(AppError::workspace)?;
+
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "rotate-passwords".to_string(),
+                step_index: 3,
+                total_steps: 5,
+                percent: 70,
+                label: "Synchronisation de la configuration PHP d'Ianseo…".to_string(),
+                detail_line: None,
+            },
+        );
+
+        remove_ianseo_config_inc(&docker_bin, &ws, &secrets).await?;
+
+        let fallback_port = find_first_free_port(&updated.web_bind_address, 8080);
+        let app_clone = app.clone();
+        run_compose_streaming(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &["up", "-d", "--no-build", "--wait", "--wait-timeout", "360"],
+                operation: "rotate-passwords",
+                configured_port: Some(updated.web_port),
+                fallback_port: Some(fallback_port),
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_clone, ev),
+        )
+        .await?;
+
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            state.finish_operation(None).await;
+            Ok(build_dashboard_snapshot(&state).await)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn start_log_stream(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<(), AppError> {
+    let ws = resolve_workspace_path(&state).await?;
+    let docker_bin = ensure_docker_ready(&state).await?;
+    let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+    let secrets = settings.secret_values();
+
+    let app_clone = app.clone();
+    state
+        .log_stream
+        .start(
+            docker_bin,
+            ws,
+            secrets,
+            state.log_buffer.clone(),
+            move |entry| {
+                let _ = app_clone.emit(LOG_EVENT_NAME, entry);
+            },
+        )
+        .await
+        .map_err(AppError::workspace)
+}
+
+#[tauri::command]
+pub async fn stop_log_stream(state: State<'_, AppRuntimeState>) -> Result<(), AppError> {
+    state.log_stream.stop().await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_buffered_logs(state: State<'_, AppRuntimeState>) -> Result<Vec<LogEntry>, AppError> {
+    Ok(state.log_buffer.read().await.snapshot())
+}
+
+#[tauri::command]
+pub async fn clear_buffered_logs(state: State<'_, AppRuntimeState>) -> Result<(), AppError> {
+    state.log_buffer.write().await.clear();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn export_diagnostic_report(
+    target_path: String,
+    service_filter: Option<String>,
+    min_level: Option<String>,
+    search: Option<String>,
+    state: State<'_, AppRuntimeState>,
+) -> Result<String, AppError> {
+    let trimmed = target_path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::validation(
+            "Veuillez choisir un emplacement pour enregistrer le rapport.",
+        ));
+    }
+
+    let snapshot = build_dashboard_snapshot(&state).await;
+    let filtered_logs = state.log_buffer.read().await.filter(
+        service_filter.as_deref(),
+        min_level.as_deref(),
+        search.as_deref(),
+    );
+
+    let report = build_diagnostic_report(DiagnosticContext {
+        app_version: env!("CARGO_PKG_VERSION"),
+        docker: &snapshot.docker,
+        workspace: snapshot.workspace.as_ref(),
+        settings: &snapshot.settings,
+        services: &snapshot.services,
+        logs: &filtered_logs,
+    });
+
+    fs::write(trimmed, report).map_err(|e| {
+        AppError::workspace(format!("Impossible d'enregistrer le rapport de diagnostic : {e}"))
+    })?;
+    Ok(trimmed.to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqlExportResult {
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetOutcome {
+    pub snapshot: DashboardSnapshot,
+    pub safety_backup_note: Option<String>,
+    pub archived_competitions_dir: Option<String>,
+}
+
+/// Toggle offline/frozen mode (`IANSEO_AUTO_UPDATE=0` vs `1`), saving `.env` and applying
+/// immediately if containers are running.
+#[tauri::command]
+pub async fn toggle_offline_mode(
+    offline: bool,
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    let _guard = state
+        .try_begin_operation("settings", "Modification du mode hors-ligne")
+        .await?;
+
+    let result: Result<(), AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let (mut settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+        settings.ianseo_auto_update = !offline;
+        save_settings_to_workspace(&ws, &settings).map_err(AppError::workspace)?;
+
+        let custom = state.preferences.read().await.custom_docker_path.clone();
+        let diag = check_docker(custom.as_deref()).await;
+        if diag.daemon_running && diag.compose_v2_available {
+            if let Some(bin) = locate_docker_binary(custom.as_deref()) {
+                let svcs = get_compose_services(&bin, &ws).await.unwrap_or_default();
+                if svcs.iter().any(|s| s.state == "running") {
+                    let fallback_port = find_first_free_port(&settings.web_bind_address, 8080);
+                    let secrets = settings.secret_values();
+                    let app_clone = app.clone();
+                    run_compose_streaming(
+                        ComposeRunOptions {
+                            docker_bin: &bin,
+                            workspace_dir: &ws,
+                            args: &["up", "-d", "--no-build", "--wait", "--wait-timeout", "360"],
+                            operation: "update",
+                            configured_port: Some(settings.web_port),
+                            fallback_port: Some(fallback_port),
+                            secrets: &secrets,
+                        },
+                        move |ev| emit_progress(&app_clone, ev),
+                    )
+                    .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            state.finish_operation(None).await;
+            Ok(build_dashboard_snapshot(&state).await)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+/// Trigger Ianseo's official updater (`doUpdate` via `web_prep.sh`) with a safety backup
+/// beforehand and live `showProcess` progress streaming.
+#[tauri::command]
+pub async fn update_ianseo_now(
+    force: bool,
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    let _guard = state
+        .try_begin_operation("update", "Mise à jour d'Ianseo vers la dernière version")
+        .await?;
+
+    let result: Result<(), AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let docker_bin = ensure_docker_ready(&state).await?;
+        let (original_settings, _) =
+            load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+        let secrets = original_settings.secret_values();
+
+        // Pre-update safety export if web is currently running
+        let svcs = get_compose_services(&docker_bin, &ws).await.unwrap_or_default();
+        let web_running = svcs.iter().any(|s| s.service == "web" && s.state == "running");
+        if web_running {
+            emit_progress(
+                &app,
+                ProgressEvent {
+                    operation: "update".to_string(),
+                    step_index: 1,
+                    total_steps: 5,
+                    percent: 15,
+                    label: "Sauvegarde préventive des compétitions avant mise à jour…".to_string(),
+                    detail_line: None,
+                },
+            );
+            let _ = run_ianseo_backup_cmd(
+                &docker_bin,
+                &ws,
+                &["export", "--no-archive", "--quiet-unchanged", "--reason=pre-update"],
+                &secrets,
+            )
+            .await;
+        }
+
+        // Temporarily enable auto-update (and force flag if requested) for this run
+        let mut update_settings = original_settings.clone();
+        update_settings.ianseo_auto_update = true;
+        update_settings.ianseo_update_force = force;
+        let temporarily_modified = update_settings != original_settings;
+        if temporarily_modified {
+            save_settings_to_workspace(&ws, &update_settings).map_err(AppError::workspace)?;
+        }
+
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "update".to_string(),
+                step_index: 2,
+                total_steps: 5,
+                percent: 30,
+                label: "Relance du serveur pour déclencher la mise à jour officielle d'Ianseo…"
+                    .to_string(),
+                detail_line: None,
+            },
+        );
+
+        let fallback_port = find_first_free_port(&update_settings.web_bind_address, 8080);
+        let app_clone = app.clone();
+        let run_res = run_compose_watching_web_logs(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &[
+                    "up",
+                    "-d",
+                    "--no-build",
+                    "--force-recreate",
+                    "--wait",
+                    "--wait-timeout",
+                    "480",
+                    "web",
+                ],
+                operation: "update",
+                configured_port: Some(update_settings.web_port),
+                fallback_port: Some(fallback_port),
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_clone, ev),
+        )
+        .await;
+
+        // Always restore original offline/force preferences in `.env`
+        if temporarily_modified {
+            let mut restored = original_settings.clone();
+            restored.ianseo_update_force = false;
+            let _ = save_settings_to_workspace(&ws, &restored);
+        }
+
+        run_res?;
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            state.finish_operation(None).await;
+            Ok(build_dashboard_snapshot(&state).await)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+/// Optionally synchronize the bundled `ianseo-docker` stack files (backing up any existing files
+/// into `.app-backup/`) and rebuild/restart the Docker Compose stack.
+#[tauri::command]
+pub async fn rebuild_server_stack(
+    sync_bundled_files: bool,
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    let _guard = state
+        .try_begin_operation("build", "Mise à jour de l'environnement serveur")
+        .await?;
+
+    let result: Result<(), AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let docker_bin = ensure_docker_ready(&state).await?;
+        let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+        let secrets = settings.secret_values();
+
+        if sync_bundled_files && state.embedded_stack_dir.is_dir() {
+            emit_progress(
+                &app,
+                ProgressEvent {
+                    operation: "rebuild".to_string(),
+                    step_index: 1,
+                    total_steps: 5,
+                    percent: 12,
+                    label: "Synchronisation des fichiers serveur (avec copie de secours)…"
+                        .to_string(),
+                    detail_line: None,
+                },
+            );
+            let report = deploy_embedded_stack(&state.embedded_stack_dir, &ws)
+                .map_err(AppError::workspace)?;
+            let mut prefs = state.preferences.write().await;
+            prefs.deployed_stack_hash = Some(report.stack_hash);
+            save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
+        }
+
+        let fallback_port = find_first_free_port(&settings.web_bind_address, 8080);
+        let app_clone = app.clone();
+        run_compose_watching_web_logs(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &["up", "-d", "--build", "--wait", "--wait-timeout", "480"],
+                operation: "rebuild",
+                configured_port: Some(settings.web_port),
+                fallback_port: Some(fallback_port),
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_clone, ev),
+        )
+        .await?;
+
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            state.finish_operation(None).await;
+            Ok(build_dashboard_snapshot(&state).await)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+/// Reinstall `web_volume` on a specific `IANSEO_VERSION` (`AAAAMMJJ`) while preserving
+/// `db_volume` and `./backups/`. Optionally freezes the version (`IANSEO_AUTO_UPDATE=0`).
+#[tauri::command]
+pub async fn reinstall_ianseo_version(
+    version: String,
+    freeze_version: bool,
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    let trimmed_ver = version.trim().to_string();
+    if trimmed_ver.len() != 8 || !trimmed_ver.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::validation(
+            "La version d'Ianseo doit contenir exactement 8 chiffres au format AAAAMMJJ (ex. 20250210).",
+        ));
+    }
+
+    let _guard = state
+        .try_begin_operation("update", "Installation de la version d'Ianseo choisie")
+        .await?;
+
+    let result: Result<(), AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let docker_bin = ensure_docker_ready(&state).await?;
+        let (mut settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+        let secrets = settings.secret_values();
+        let project_name = resolve_compose_project_name(&ws);
+
+        let svcs = get_compose_services(&docker_bin, &ws).await.unwrap_or_default();
+        if svcs.iter().any(|s| s.service == "web" && s.state == "running") {
+            emit_progress(
+                &app,
+                ProgressEvent {
+                    operation: "reinstall-version".to_string(),
+                    step_index: 1,
+                    total_steps: 5,
+                    percent: 15,
+                    label: "Sauvegarde préventive des compétitions…".to_string(),
+                    detail_line: None,
+                },
+            );
+            let _ = run_ianseo_backup_cmd(
+                &docker_bin,
+                &ws,
+                &["export", "--no-archive", "--quiet-unchanged", "--reason=pre-version"],
+                &secrets,
+            )
+            .await;
+        }
+
+        settings.ianseo_version = trimmed_ver;
+        settings.ianseo_auto_update = !freeze_version;
+        settings.ianseo_update_force = false;
+        save_settings_to_workspace(&ws, &settings).map_err(AppError::workspace)?;
+
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "reinstall-version".to_string(),
+                step_index: 2,
+                total_steps: 5,
+                percent: 30,
+                label: "Réinitialisation des fichiers web d'Ianseo (base de données conservée)…"
+                    .to_string(),
+                detail_line: None,
+            },
+        );
+
+        let app_stop = app.clone();
+        let _ = run_compose_streaming(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &["rm", "-sf", "web"],
+                operation: "reinstall-version",
+                configured_port: Some(settings.web_port),
+                fallback_port: None,
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_stop, ev),
+        )
+        .await;
+
+        let web_vol_name = format!("{project_name}_web_volume");
+        let _ = remove_named_volume(&docker_bin, &web_vol_name, &secrets).await;
+
+        let fallback_port = find_first_free_port(&settings.web_bind_address, 8080);
+        let app_up = app.clone();
+        run_compose_watching_web_logs(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &["up", "-d", "--no-build", "--wait", "--wait-timeout", "480"],
+                operation: "reinstall-version",
+                configured_port: Some(settings.web_port),
+                fallback_port: Some(fallback_port),
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_up, ev),
+        )
+        .await?;
+
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            state.finish_operation(None).await;
+            Ok(build_dashboard_snapshot(&state).await)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+async fn build_backup_overview_inner(
+    state: &AppRuntimeState,
+    notice: Option<String>,
+) -> Result<BackupOverview, AppError> {
+    let ws = resolve_workspace_path(state).await?;
+    let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+    let secrets = settings.secret_values();
+
+    let custom = state.preferences.read().await.custom_docker_path.clone();
+    let diag = check_docker(custom.as_deref()).await;
+    let docker_bin = locate_docker_binary(custom.as_deref());
+
+    let mut container_running = false;
+    let mut live_status = None;
+    let mut effective_notice = notice;
+
+    if let (Some(bin), true) = (docker_bin, diag.daemon_running && diag.compose_v2_available) {
+        let svcs = get_compose_services(&bin, &ws).await.unwrap_or_default();
+        let web_healthy = svcs
+            .iter()
+            .any(|s| s.service == "web" && s.state == "running");
+        if web_healthy {
+            container_running = true;
+            match run_ianseo_backup_cmd(&bin, &ws, &["status"], &secrets).await {
+                Ok(outcome) if outcome.lock_busy => {
+                    effective_notice = Some(
+                        "Une sauvegarde automatique est actuellement en cours en arrière-plan. Réessayez dans quelques secondes."
+                            .to_string(),
+                    );
+                }
+                Ok(outcome) => {
+                    live_status = Some(parse_ianseo_backup_status(&outcome.output));
+                }
+                Err(_) => {
+                    // Container may still be initializing; fall back cleanly to local filesystem inventory
+                }
+            }
+        }
+    }
+
+    Ok(scan_local_backups(
+        &ws,
+        container_running,
+        live_status,
+        effective_notice,
+    ))
+}
+
+#[tauri::command]
+pub async fn get_backup_overview(
+    state: State<'_, AppRuntimeState>,
+) -> Result<BackupOverview, AppError> {
+    build_backup_overview_inner(&state, None).await
+}
+
+#[tauri::command]
+pub async fn run_competition_export(
+    force: bool,
+    state: State<'_, AppRuntimeState>,
+) -> Result<BackupOverview, AppError> {
+    let ws = resolve_workspace_path(&state).await?;
+    let docker_bin = ensure_docker_ready(&state).await?;
+    let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+    let secrets = settings.secret_values();
+
+    let args: Vec<&str> = if force {
+        vec!["export", "--force", "--reason=manual"]
+    } else {
+        vec!["export", "--reason=manual"]
+    };
+
+    let outcome = run_ianseo_backup_cmd(&docker_bin, &ws, &args, &secrets).await?;
+    let notice = if outcome.lock_busy {
+        Some(
+            "Une sauvegarde automatique tourne déjà en arrière-plan. Patientez quelques secondes puis actualisez."
+                .to_string(),
+        )
+    } else {
+        Some("Sauvegarde des compétitions terminée avec succès.".to_string())
+    };
+    build_backup_overview_inner(&state, notice).await
+}
+
+#[tauri::command]
+pub async fn import_competition_file(
+    source_path: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<BackupOverview, AppError> {
+    let ws = resolve_workspace_path(&state).await?;
+    let staged = stage_ianseo_file_for_import(&ws, &PathBuf::from(source_path.trim()))
+        .map_err(AppError::validation)?;
+
+    let custom = state.preferences.read().await.custom_docker_path.clone();
+    let diag = check_docker(custom.as_deref()).await;
+    let docker_bin = locate_docker_binary(custom.as_deref());
+    let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+    let secrets = settings.secret_values();
+
+    let mut notice = format!(
+        "Fichier {} copié dans backups/competitions/. Il sera importé automatiquement au prochain démarrage d'Ianseo.",
+        staged
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    );
+
+    if let (Some(bin), true) = (docker_bin, diag.daemon_running && diag.compose_v2_available) {
+        let svcs = get_compose_services(&bin, &ws).await.unwrap_or_default();
+        if svcs.iter().any(|s| s.service == "web" && s.state == "running") {
+            let outcome = run_ianseo_backup_cmd(&bin, &ws, &["import"], &secrets).await?;
+            notice = if outcome.lock_busy {
+                "Fichier copié ; une synchronisation est déjà en cours, il sera importé automatiquement sous peu."
+                    .to_string()
+            } else {
+                "Compétition importée immédiatement dans Ianseo.".to_string()
+            };
+        }
+    }
+
+    build_backup_overview_inner(&state, Some(notice)).await
+}
+
+#[tauri::command]
+pub async fn restore_competition_snapshot(
+    category: String,
+    file_name: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<BackupOverview, AppError> {
+    let ws = resolve_workspace_path(&state).await?;
+    let restored_path = restore_local_backup_file(&ws, &category, &file_name)
+        .map_err(AppError::validation)?;
+
+    let custom = state.preferences.read().await.custom_docker_path.clone();
+    let diag = check_docker(custom.as_deref()).await;
+    let docker_bin = locate_docker_binary(custom.as_deref());
+    let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+    let secrets = settings.secret_values();
+
+    let mut notice = format!(
+        "Archive restaurée dans backups/competitions/{}. Elle sera réimportée au prochain démarrage d'Ianseo.",
+        restored_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    );
+
+    if let (Some(bin), true) = (docker_bin, diag.daemon_running && diag.compose_v2_available) {
+        let svcs = get_compose_services(&bin, &ws).await.unwrap_or_default();
+        if svcs.iter().any(|s| s.service == "web" && s.state == "running") {
+            let outcome = run_ianseo_backup_cmd(&bin, &ws, &["import", "--force"], &secrets).await?;
+            notice = if outcome.lock_busy {
+                "Archive restaurée sur disque ; une synchronisation tourne déjà, réessayez l'import dans un instant."
+                    .to_string()
+            } else {
+                "Version restaurée dans Ianseo (une copie de sécurité de l'état précédent a été conservée dans l'historique)."
+                    .to_string()
+            };
+        }
+    }
+
+    build_backup_overview_inner(&state, Some(notice)).await
+}
+
+#[tauri::command]
+pub async fn export_sql_dump(
+    target_path: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<SqlExportResult, AppError> {
+    let trimmed = target_path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::validation(
+            "Veuillez choisir un emplacement pour enregistrer la sauvegarde SQL.",
+        ));
+    }
+
+    let _guard = state
+        .try_begin_operation("backup-sql", "Sauvegarde complète de la base MySQL")
+        .await?;
+
+    let result: Result<SqlExportResult, AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let docker_bin = ensure_docker_ready(&state).await?;
+        let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+        let secrets = settings.secret_values();
+
+        let svcs = get_compose_services(&docker_bin, &ws).await?;
+        if !svcs.iter().any(|s| s.service == "db" && s.state == "running") {
+            return Err(AppError::validation(
+                "La base de données doit être démarrée pour créer une sauvegarde SQL complète.",
+            ));
+        }
+
+        let target = PathBuf::from(trimmed);
+        let size_bytes = run_mysqldump_to_file(SqlDumpOptions {
+            docker_bin: &docker_bin,
+            workspace_dir: &ws,
+            mysql_root_password: &settings.mysql_root_password,
+            mysql_database: &settings.mysql_database,
+            target_path: &target,
+            secrets: &secrets,
+        })
+        .await?;
+
+        Ok(SqlExportResult {
+            path: trimmed.to_string(),
+            size_bytes,
+        })
+    }
+    .await;
+
+    match result {
+        Ok(res) => {
+            state.finish_operation(None).await;
+            Ok(res)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn restore_sql_dump(
+    source_path: String,
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    let src = PathBuf::from(source_path.trim());
+    validate_sql_restore_file(&src).map_err(AppError::validation)?;
+
+    let _guard = state
+        .try_begin_operation("restore-sql", "Restauration complète de la base MySQL")
+        .await?;
+
+    let result: Result<(), AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let docker_bin = ensure_docker_ready(&state).await?;
+        let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+        let secrets = settings.secret_values();
+
+        let svcs = get_compose_services(&docker_bin, &ws).await?;
+        if !svcs.iter().any(|s| s.service == "db" && s.state == "running") {
+            return Err(AppError::validation(
+                "Démarrez d'abord Ianseo avant de restaurer une sauvegarde SQL complète.",
+            ));
+        }
+
+        // Create an automatic safety SQL dump before overwriting the DB
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "restore-sql".to_string(),
+                step_index: 1,
+                total_steps: 5,
+                percent: 20,
+                label: "Création d'un point de sécurité avant restauration…".to_string(),
+                detail_line: None,
+            },
+        );
+        let safety_path = resolve_backup_dir(&ws).join(format!(
+            "pre-restore-{}.sql",
+            Utc::now().format("%Y%m%d-%H%M%S")
+        ));
+        let _ = run_mysqldump_to_file(SqlDumpOptions {
+            docker_bin: &docker_bin,
+            workspace_dir: &ws,
+            mysql_root_password: &settings.mysql_root_password,
+            mysql_database: &settings.mysql_database,
+            target_path: &safety_path,
+            secrets: &secrets,
+        })
+        .await;
+
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "restore-sql".to_string(),
+                step_index: 3,
+                total_steps: 5,
+                percent: 55,
+                label: "Importation du fichier SQL dans la base de données…".to_string(),
+                detail_line: None,
+            },
+        );
+        run_mysql_restore_from_file(SqlRestoreOptions {
+            docker_bin: &docker_bin,
+            workspace_dir: &ws,
+            mysql_root_password: &settings.mysql_root_password,
+            mysql_database: &settings.mysql_database,
+            source_path: &src,
+            secrets: &secrets,
+        })
+        .await?;
+
+        // Restart web so OPcache & Ianseo sync state reflect the restored DB
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "restore-sql".to_string(),
+                step_index: 4,
+                total_steps: 5,
+                percent: 80,
+                label: "Redémarrage du serveur Ianseo…".to_string(),
+                detail_line: None,
+            },
+        );
+        let fallback_port = find_first_free_port(&settings.web_bind_address, 8080);
+        let app_clone = app.clone();
+        run_compose_streaming(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &["restart", "web"],
+                operation: "restore-sql",
+                configured_port: Some(settings.web_port),
+                fallback_port: Some(fallback_port),
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_clone, ev),
+        )
+        .await?;
+
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            state.finish_operation(None).await;
+            Ok(build_dashboard_snapshot(&state).await)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+/// Reset the Docker stack (`down -v` then `up -d --build --wait`) with mandatory server-side
+/// confirmation (`REINITIALISER`), optional pre-reset safety backup, and clear separation between:
+/// - `technical`: wipes Docker volumes only (competitions in `./backups/competitions/` auto-reimport).
+/// - `full`: wipes Docker volumes AND moves active `.ianseo` files into `backups/archived/reset_<ts>/`.
+#[tauri::command]
+pub async fn reset_stack(
+    mode: String,
+    backup_before: bool,
+    confirmation_text: String,
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<ResetOutcome, AppError> {
+    if confirmation_text.trim() != "REINITIALISER" {
+        return Err(AppError::validation(
+            "Confirmation refusée : veuillez saisir exactement le mot REINITIALISER.",
+        ));
+    }
+    if mode != "technical" && mode != "full" {
+        return Err(AppError::validation(
+            "Mode de réinitialisation inconnu (technical ou full attendu).",
+        ));
+    }
+
+    let _guard = state
+        .try_begin_operation("reset", "Réinitialisation du serveur Ianseo")
+        .await?;
+
+    let result: Result<(Option<String>, Option<String>), AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let docker_bin = ensure_docker_ready(&state).await?;
+        let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+        let secrets = settings.secret_values();
+
+        let mut safety_note: Option<String> = None;
+
+        if backup_before {
+            emit_progress(
+                &app,
+                ProgressEvent {
+                    operation: "reset".to_string(),
+                    step_index: 1,
+                    total_steps: 5,
+                    percent: 15,
+                    label: "Création de la sauvegarde de sécurité avant réinitialisation…"
+                        .to_string(),
+                    detail_line: None,
+                },
+            );
+            let svcs = get_compose_services(&docker_bin, &ws).await.unwrap_or_default();
+            let web_running = svcs.iter().any(|s| s.service == "web" && s.state == "running");
+            let db_running = svcs.iter().any(|s| s.service == "db" && s.state == "running");
+
+            let mut parts = Vec::new();
+            if web_running
+                && run_ianseo_backup_cmd(
+                    &docker_bin,
+                    &ws,
+                    &["export", "--reason=pre-reset"],
+                    &secrets,
+                )
+                .await
+                .is_ok()
+            {
+                parts.push("compétitions (.ianseo) exportées".to_string());
+            }
+            if db_running {
+                let sql_path = resolve_backup_dir(&ws).join(format!(
+                    "pre-reset-{}.sql",
+                    Utc::now().format("%Y%m%d-%H%M%S")
+                ));
+                if run_mysqldump_to_file(SqlDumpOptions {
+                    docker_bin: &docker_bin,
+                    workspace_dir: &ws,
+                    mysql_root_password: &settings.mysql_root_password,
+                    mysql_database: &settings.mysql_database,
+                    target_path: &sql_path,
+                    secrets: &secrets,
+                })
+                .await
+                .is_ok()
+                {
+                    parts.push(format!("dump SQL enregistré ({})", sql_path.display()));
+                }
+            }
+            if !parts.is_empty() {
+                safety_note = Some(parts.join(" ; "));
+            }
+        }
+
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "reset".to_string(),
+                step_index: 2,
+                total_steps: 5,
+                percent: 35,
+                label: "Suppression des conteneurs et des volumes Docker…".to_string(),
+                detail_line: None,
+            },
+        );
+        let app_down = app.clone();
+        run_compose_streaming(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &["down", "-v"],
+                operation: "reset",
+                configured_port: Some(settings.web_port),
+                fallback_port: None,
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_down, ev),
+        )
+        .await?;
+
+        let archived_dir = if mode == "full" {
+            archive_active_competitions_for_reset(&ws)
+                .map_err(AppError::workspace)?
+                .map(|p| p.display().to_string())
+        } else {
+            None
+        };
+
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "reset".to_string(),
+                step_index: 3,
+                total_steps: 5,
+                percent: 55,
+                label: "Reconstruction et redémarrage d'un serveur Ianseo propre…".to_string(),
+                detail_line: None,
+            },
+        );
+        let fallback_port = find_first_free_port(&settings.web_bind_address, 8080);
+        let app_up = app.clone();
+        run_compose_watching_web_logs(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &["up", "-d", "--build", "--wait", "--wait-timeout", "480"],
+                operation: "reset",
+                configured_port: Some(settings.web_port),
+                fallback_port: Some(fallback_port),
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_up, ev),
+        )
+        .await?;
+
+        Ok((safety_note, archived_dir))
+    }
+    .await;
+
+    match result {
+        Ok((safety_backup_note, archived_competitions_dir)) => {
+            state.finish_operation(None).await;
+            Ok(ResetOutcome {
+                snapshot: build_dashboard_snapshot(&state).await,
+                safety_backup_note,
+                archived_competitions_dir,
+            })
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+pub const GITHUB_RELEASES_URL: &str = "https://github.com/Imerpg/ianseo-docker/releases";
+pub const UPDATER_ENDPOINT_URL: &str =
+    "https://github.com/Imerpg/ianseo-docker/releases/latest/download/latest.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    pub status: String,
+    pub current_version: String,
+    pub available_version: Option<String>,
+    pub notes: Option<String>,
+    pub releases_url: String,
+}
+
+#[tauri::command]
+pub fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// Check GitHub Releases for a signed desktop application update (silently skipped when
+/// `TAURI_UPDATER_PUBKEY` was not configured at build time or when offline).
+#[tauri::command]
+pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateInfo, AppError> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let pubkey = option_env!("TAURI_UPDATER_PUBKEY").unwrap_or("").trim();
+
+    if pubkey.is_empty() {
+        return Ok(AppUpdateInfo {
+            status: "unconfigured".to_string(),
+            current_version,
+            available_version: None,
+            notes: None,
+            releases_url: GITHUB_RELEASES_URL.to_string(),
+        });
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_updater::UpdaterExt;
+
+        let endpoint = UPDATER_ENDPOINT_URL.parse().map_err(|e| {
+            AppError::workspace(format!("URL de mise à jour invalide : {e}"))
+        })?;
+        let builder = app
+            .updater_builder()
+            .pubkey(pubkey)
+            .endpoints(vec![endpoint])
+            .map_err(|e| AppError::workspace(format!("Configuration de mise à jour invalide : {e}")))?;
+
+        let updater = builder
+            .build()
+            .map_err(|e| AppError::workspace(format!("Initialisation du module de mise à jour impossible : {e}")))?;
+
+        match updater.check().await {
+            Ok(Some(update)) => Ok(AppUpdateInfo {
+                status: "available".to_string(),
+                current_version,
+                available_version: Some(update.version),
+                notes: update.body,
+                releases_url: GITHUB_RELEASES_URL.to_string(),
+            }),
+            Ok(None) => Ok(AppUpdateInfo {
+                status: "upToDate".to_string(),
+                current_version,
+                available_version: None,
+                notes: None,
+                releases_url: GITHUB_RELEASES_URL.to_string(),
+            }),
+            Err(_) => Ok(AppUpdateInfo {
+                status: "offline".to_string(),
+                current_version,
+                available_version: None,
+                notes: None,
+                releases_url: GITHUB_RELEASES_URL.to_string(),
+            }),
+        }
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = app;
+        Ok(AppUpdateInfo {
+            status: "unconfigured".to_string(),
+            current_version,
+            available_version: None,
+            notes: None,
+            releases_url: GITHUB_RELEASES_URL.to_string(),
+        })
+    }
+}
+
+/// Download, cryptographically verify (Ed25519), install the desktop update, and restart the app.
+/// Never stops running Docker containers.
+#[tauri::command]
+pub async fn install_app_update(app: AppHandle) -> Result<(), AppError> {
+    let pubkey = option_env!("TAURI_UPDATER_PUBKEY").unwrap_or("").trim();
+    if pubkey.is_empty() {
+        return Err(AppError::validation(
+            "La mise à jour automatique n'est pas configurée dans cette compilation. Téléchargez la nouvelle version depuis GitHub Releases.",
+        ));
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_updater::UpdaterExt;
+
+        let endpoint = UPDATER_ENDPOINT_URL.parse().map_err(|e| {
+            AppError::workspace(format!("URL de mise à jour invalide : {e}"))
+        })?;
+        let updater = app
+            .updater_builder()
+            .pubkey(pubkey)
+            .endpoints(vec![endpoint])
+            .map_err(|e| AppError::workspace(format!("Configuration updater invalide : {e}")))?
+            .build()
+            .map_err(|e| AppError::workspace(format!("Initialisation updater impossible : {e}")))?;
+
+        let Some(update) = updater.check().await.map_err(|e| {
+            AppError::workspace(format!(
+                "Impossible de vérifier la mise à jour sur GitHub : {e}"
+            ))
+        })?
+        else {
+            return Ok(());
+        };
+
+        let app_clone = app.clone();
+        let mut downloaded_total: u64 = 0;
+        update
+            .download_and_install(
+                move |chunk_length, total| {
+                    downloaded_total = downloaded_total.saturating_add(chunk_length as u64);
+                    let pct = total
+                        .filter(|&t| t > 0)
+                        .map(|t| ((downloaded_total as f64 / t as f64) * 90.0).min(95.0) as u8)
+                        .unwrap_or(50);
+                    emit_progress(
+                        &app_clone,
+                        ProgressEvent {
+                            operation: "app-update".to_string(),
+                            step_index: 3,
+                            total_steps: 5,
+                            percent: pct,
+                            label: "Téléchargement et vérification cryptographique de la mise à jour…"
+                                .to_string(),
+                            detail_line: None,
+                        },
+                    );
+                },
+                || {},
+            )
+            .await
+            .map_err(|e| {
+                AppError::workspace(format!(
+                    "Échec du téléchargement ou de la vérification de la mise à jour : {e}"
+                ))
+            })?;
+
+        app.restart();
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = app;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn get_stack_backups(
+    state: State<'_, AppRuntimeState>,
+) -> Result<Vec<StackBackupEntry>, AppError> {
+    let ws = resolve_workspace_path(&state).await?;
+    Ok(list_stack_backups(&ws))
+}
+
+/// Roll back `Dockerfile`, `docker-compose.yml`, and `web/*` from a previous `.app-backup/`
+/// snapshot and rebuild/restart the stack without touching `.env`, volumes, or `./backups/`.
+#[tauri::command]
+pub async fn rollback_server_stack(
+    backup_name: String,
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    let _guard = state
+        .try_begin_operation("rebuild", "Retour arrière de l'environnement serveur")
+        .await?;
+
+    let result: Result<(), AppError> = async {
+        let ws = resolve_workspace_path(&state).await?;
+        let docker_bin = ensure_docker_ready(&state).await?;
+        let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
+        let secrets = settings.secret_values();
+
+        emit_progress(
+            &app,
+            ProgressEvent {
+                operation: "rebuild".to_string(),
+                step_index: 1,
+                total_steps: 5,
+                percent: 15,
+                label: "Restauration des anciens fichiers serveur…".to_string(),
+                detail_line: None,
+            },
+        );
+        restore_stack_backup(&ws, &backup_name).map_err(AppError::workspace)?;
+
+        let fallback_port = find_first_free_port(&settings.web_bind_address, 8080);
+        let app_clone = app.clone();
+        run_compose_watching_web_logs(
+            ComposeRunOptions {
+                docker_bin: &docker_bin,
+                workspace_dir: &ws,
+                args: &["up", "-d", "--build", "--wait", "--wait-timeout", "480"],
+                operation: "rebuild",
+                configured_port: Some(settings.web_port),
+                fallback_port: Some(fallback_port),
+                secrets: &secrets,
+            },
+            move |ev| emit_progress(&app_clone, ev),
+        )
+        .await?;
+
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            state.finish_operation(None).await;
+            Ok(build_dashboard_snapshot(&state).await)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
