@@ -77,6 +77,7 @@ Ouvrez ensuite **[http://localhost/](http://localhost/)** (redirection automatiq
 | Variable | Défaut | Description |
 | --- | --- | --- |
 | `IANSEO_VERSION` | `20250210` | Version d'Ianseo à installer (`AAAAMMJJ`) |
+| `IANSEO_AUTO_UPDATE` | `1` | Mise à jour auto au démarrage (`1` = oui, `0` = figer la version / mode hors-ligne) |
 | `WEB_PORT` | `80` | Port HTTP exposé sur l'hôte |
 | `WEB_BIND_ADDRESS` | `0.0.0.0` | Interface d'écoute (`0.0.0.0` réseau local, `127.0.0.1` local uniquement) |
 | `MYSQL_DATABASE` | `ianseo` | Nom de la base de données |
@@ -110,11 +111,27 @@ Les modules communautaires [Steph-Krs/IanseoModules](https://github.com/Steph-Kr
 
 - Pour les installer au premier démarrage, renseignez `IANSEO_MODULES=all` (ou un module précis, ex. `GUIDE`) dans `.env`.
 - L'installeur est téléchargé depuis un commit épinglé, contrôlé par empreinte SHA-256 et exécuté sous `www-data`.
-- Les mises à jour ultérieures se font depuis Ianseo (page d'administration du module). Pour forcer une réinstallation :
+- Pour changer votre sélection ultérieurement, modifiez `IANSEO_MODULES` dans `.env` puis lancez `docker compose up -d --wait` (l'installeur détecte automatiquement le changement). Pour forcer une réinstallation complète :
   ```sh
-  docker compose exec web rm -rf /var/www/html/ianseo/Modules/Custom/_shared
+  docker compose exec web rm -rf /var/www/html/ianseo/Modules/Custom/_shared /var/www/html/ianseo/Modules/Custom/.installed_modules
   docker compose restart web
   ```
+
+---
+
+## Sauvegarde et restauration de la base de données
+
+Avant une compétition ou une mise à jour majeure, sauvegardez la base :
+
+```sh
+docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysqldump -u"$MYSQL_USER" --single-transaction --routines --triggers "$MYSQL_DATABASE"' > backup_ianseo.sql
+```
+
+Pour restaurer une sauvegarde :
+
+```sh
+docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"' < backup_ianseo.sql
+```
 
 ---
 

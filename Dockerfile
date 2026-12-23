@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     default-mysql-client \
     && rm -rf /var/lib/apt/lists/*
 
-# Install required PHP extensions (including Imagick & OPcache) without keeping -dev packages
+# Install required PHP extensions (including Imagick & OPcache) and apply production php.ini baseline
 RUN install-php-extensions \
     intl \
     gd \
@@ -20,15 +20,15 @@ RUN install-php-extensions \
     zip \
     gettext \
     imagick \
-    opcache
+    opcache \
+    && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 
-# Use PHP production baseline + Ianseo overrides
-RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
+# Apply Ianseo PHP overrides
 COPY web/php.ini /usr/local/etc/php/conf.d/99-ianseo.ini
 
-# Configure Apache (enable headers module and load config after security.conf)
+# Configure Apache (enable headers, deflate, expires and load config after security.conf)
 COPY web/ianseo.conf /etc/apache2/conf-available/z-ianseo.conf
-RUN a2enmod headers && a2enconf z-ianseo
+RUN a2enmod headers deflate expires && a2enconf z-ianseo
 
 # Entrypoint script
 COPY web/web_prep.sh /usr/local/bin/web_prep.sh
