@@ -1,8 +1,18 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import logoUrl from "./assets/logo.svg";
-  import { getDashboardSnapshot, resetWorkspaceSelection } from "./lib/api";
-  import { normalizeAppError, type AppError, type DashboardSnapshot } from "./lib/types";
+  import {
+    checkAppUpdate,
+    getAppVersion,
+    getDashboardSnapshot,
+    resetWorkspaceSelection,
+  } from "./lib/api";
+  import {
+    normalizeAppError,
+    type AppError,
+    type AppUpdateInfo,
+    type DashboardSnapshot,
+  } from "./lib/types";
   import Backups from "./components/Backups.svelte";
   import Dashboard from "./components/Dashboard.svelte";
   import ErrorCard from "./components/ErrorCard.svelte";
@@ -19,6 +29,8 @@
   let initError = $state<AppError | null>(null);
   let activeTab = $state<ActiveTab>("dashboard");
   let settingsSection = $state<SettingsSection>("network");
+  let appVersion = $state("");
+  let availableUpdate = $state<AppUpdateInfo | null>(null);
 
   const showWizard = $derived(
     snapshot !== null && (snapshot.lifecycle === "unconfigured" || !snapshot.workspace?.isValidStack),
@@ -47,7 +59,21 @@
   }
 
   onMount(() => {
-    refreshSnapshot();
+    getAppVersion()
+      .then((v) => (appVersion = v))
+      .catch(() => {});
+
+    refreshSnapshot().then(() => {
+      if (snapshot?.settings.ianseoAutoUpdate !== false) {
+        checkAppUpdate()
+          .then((info) => {
+            if (info.status === "available") {
+              availableUpdate = info;
+            }
+          })
+          .catch(() => {});
+      }
+    });
 
     const timer = window.setInterval(() => {
       if (!document.hidden && snapshot && !showWizard && snapshot.activeOperation === null) {
@@ -71,9 +97,25 @@
       </div>
     </div>
 
-    {#if snapshot?.workspace && !showWizard}
-      <span class="field__hint mono">{snapshot.workspace.composeProjectName}</span>
-    {/if}
+    <div style="display: flex; align-items: center; gap: 12px;">
+      {#if availableUpdate?.availableVersion}
+        <button
+          type="button"
+          class="badge badge--busy"
+          style="border: none; cursor: pointer;"
+          onclick={() => (activeTab = "update")}
+        >
+          <span class="badge__dot"></span>
+          Mise à jour v{availableUpdate.availableVersion} disponible
+        </button>
+      {/if}
+      {#if snapshot?.workspace && !showWizard}
+        <span class="field__hint mono">{snapshot.workspace.composeProjectName}</span>
+      {/if}
+      {#if appVersion}
+        <span class="field__hint mono">v{appVersion}</span>
+      {/if}
+    </div>
   </header>
 
   {#if snapshot && !showWizard}

@@ -41,9 +41,16 @@ fn resolve_embedded_stack_dir(app: &tauri::App) -> PathBuf {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+
+    builder
         .setup(|app| {
             let prefs = load_preferences_from(&preferences_file_path());
             let embedded_dir = resolve_embedded_stack_dir(app);
@@ -86,6 +93,11 @@ pub fn run() {
             commands::export_sql_dump,
             commands::restore_sql_dump,
             commands::reset_stack,
+            commands::get_app_version,
+            commands::check_app_update,
+            commands::install_app_update,
+            commands::get_stack_backups,
+            commands::rollback_server_stack,
         ])
         .run(tauri::generate_context!())
         .expect("erreur lors du lancement de l'application Ianseo Docker");

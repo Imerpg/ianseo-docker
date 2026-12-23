@@ -227,6 +227,20 @@ export interface ResetOutcome {
   archivedCompetitionsDir: string | null;
 }
 
+export interface AppUpdateInfo {
+  status: "available" | "upToDate" | "offline" | "unconfigured" | string;
+  currentVersion: string;
+  availableVersion: string | null;
+  notes: string | null;
+  releasesUrl: string;
+}
+
+export interface StackBackupEntry {
+  name: string;
+  path: string;
+  fileCount: number;
+}
+
 export function normalizeAppError(err: unknown): AppError {
   if (err && typeof err === "object" && "title" in err && "message" in err) {
     return err as AppError;
