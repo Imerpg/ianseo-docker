@@ -25,15 +25,16 @@ jobs:
           - label: "Windows x64 (.exe / .msi)"
             platform: windows-latest
             args: ""
-          - label: "macOS Apple Silicon (.dmg)"
-            platform: macos-latest
-            args: "--target aarch64-apple-darwin"
-          - label: "macOS Intel (.dmg)"
-            platform: macos-latest
-            args: "--target x86_64-apple-darwin"
           - label: "Linux Ubuntu/Debian (.deb / .AppImage)"
             platform: ubuntu-22.04
             args: ""
+          # TODO(macOS): réactiver plus tard (ajouter icons/icon.icns et notarisation Apple)
+          # - label: "macOS Apple Silicon (.dmg)"
+          #   platform: macos-latest
+          #   args: "--target aarch64-apple-darwin"
+          # - label: "macOS Intel (.dmg)"
+          #   platform: macos-latest
+          #   args: "--target x86_64-apple-darwin"
 
     steps:
       - uses: actions/checkout@v7
@@ -47,8 +48,6 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Cache Rust build artifacts
         uses: swatinem/rust-cache@v2
@@ -112,7 +111,6 @@ jobs:
 
             ### Téléchargement par système
             - **Windows 10 / 11** : installeur `*-setup.exe` (recommandé) ou `.msi`
-            - **macOS** : image `.dmg` (`aarch64` pour Apple Silicon M1/M2/M3/M4, `x64` pour Intel)
             - **Ubuntu / Debian** : paquet `.deb` (recommandé) ou `.AppImage`
 
             Consultez le [README](https://github.com/Imerpg/ianseo-docker#readme) pour l’installation et le retour en arrière.
