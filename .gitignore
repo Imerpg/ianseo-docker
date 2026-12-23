@@ -1,6 +1,9 @@
 # Environment
 .env
 
+# Competition backups (runtime data)
+backups/
+
 # OS & Editor files
 .DS_Store
 Thumbs.db

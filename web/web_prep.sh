@@ -72,14 +72,31 @@ MODULES_INSTALL_REF="${IANSEO_MODULES_REF:-01774ecd34bd8fd5e9545995a3fa3464f411b
 MODULES_INSTALL_SHA256="${IANSEO_MODULES_SHA256:-68bd473e4c6c48e1f2fbacc118f9dd6ae6df89256e1ebf03e53042ce30e6f22f}"
 MODULES_INSTALL_URL="https://raw.githubusercontent.com/Steph-Krs/IanseoModules/${MODULES_INSTALL_REF}/install.sh"
 
+BACKUP_CMD="/usr/local/bin/ianseo-backup"
+IANSEO_BACKUP_ENABLED="${IANSEO_BACKUP_ENABLED:-1}"
+IANSEO_BACKUP_INTERVAL="${IANSEO_BACKUP_INTERVAL:-300}"
+IANSEO_BACKUP_PICTURES="${IANSEO_BACKUP_PICTURES:-1}"
+IANSEO_BACKUP_KEEP="${IANSEO_BACKUP_KEEP:-10}"
+IANSEO_AUTO_IMPORT="${IANSEO_AUTO_IMPORT:-1}"
+IANSEO_IMPORT_OVERWRITE="${IANSEO_IMPORT_OVERWRITE:-1}"
+
+if ! [[ "$IANSEO_BACKUP_INTERVAL" =~ ^[0-9]+$ ]]; then
+    notify "WARN" "validation" "IANSEO_BACKUP_INTERVAL='${IANSEO_BACKUP_INTERVAL}' is not a valid integer — defaulting to 300"
+    IANSEO_BACKUP_INTERVAL=300
+fi
+
+export IANSEO_BACKUP_PICTURES IANSEO_BACKUP_KEEP IANSEO_IMPORT_OVERWRITE
+
 MYSQL_SSL_ARGS=()
 if [ "$MYSQL_SSL_SKIP" = "1" ]; then
     MYSQL_SSL_ARGS+=(--skip-ssl)
 fi
 
 NEEDS_PERMISSIONS=0
+STARTUP_SYNC_DONE=0
 API_RESP=""
 APACHE_PID=""
+BACKUP_LOOP_PID=""
 
 # Ensure readiness marker is absent while initialization is running
 rm -f "$READY_FILE"
@@ -126,6 +143,19 @@ ianseo_api_call()
 shutdown_apache()
 {
     rm -f "$READY_FILE"
+
+    if [ -n "$BACKUP_LOOP_PID" ] && kill -0 "$BACKUP_LOOP_PID" 2>/dev/null; then
+        kill -TERM "$BACKUP_LOOP_PID" 2>/dev/null || true
+        wait "$BACKUP_LOOP_PID" 2>/dev/null || true
+    fi
+
+    if [ "$STARTUP_SYNC_DONE" -eq 1 ] && [ "$IANSEO_BACKUP_ENABLED" = "1" ] && [ -x "$BACKUP_CMD" ] && [ -f "$CONFIG_FILE" ]; then
+        notify "INFO" "shutdown" "running final competition backup before stop..."
+        if ! IANSEO_BACKUP_LOCK_WAIT=15 timeout 20 "$BACKUP_CMD" export --quiet-unchanged --reason=shutdown; then
+            notify "WARN" "shutdown" "final competition backup did not complete"
+        fi
+    fi
+
     if [ -n "$APACHE_PID" ] && kill -0 "$APACHE_PID" 2>/dev/null; then
         notify "INFO" "main" "forwarding shutdown signal to Apache (PID ${APACHE_PID})..."
         kill -WINCH "$APACHE_PID" 2>/dev/null || true
@@ -273,7 +303,7 @@ harden_permissions()
 
     if [ "$force" -ne 1 ] && [ "$NEEDS_PERMISSIONS" -ne 1 ]; then
         # Still strip any stray world-writable files from prior updates
-        if find "$INSTALL_DIR" -perm -0002 -print -quit 2>/dev/null | grep -q .; then
+        if [ -n "$(find "$INSTALL_DIR" -perm -0002 -print -quit 2>/dev/null)" ]; then
             notify "INFO" "harden_permissions" "removing world-writable bits under ${INSTALL_DIR}..."
             chmod -R o-w "$INSTALL_DIR" || true
         else
@@ -568,6 +598,85 @@ install_modules()
     notify "OK" "install_modules" "modules installed"
 }
 
+# ------------------------------------------------------------
+#  backup_before_update — safety backup before doUpdate()
+#    Uses --no-archive so an empty DB before startup import
+#    never archives existing backup files.
+# ------------------------------------------------------------
+backup_before_update()
+{
+    if [ "$IANSEO_BACKUP_ENABLED" != "1" ] || [ ! -x "$BACKUP_CMD" ]; then
+        return 0
+    fi
+
+    local comp_count
+    comp_count=$(MYSQL_PWD="${MYSQL_PASSWORD}" mysql -h "${DB_HOST}" -u "${MYSQL_USER}" \
+        ${MYSQL_SSL_ARGS[@]+"${MYSQL_SSL_ARGS[@]}"} \
+        "${MYSQL_DATABASE}" -N -e "SELECT COUNT(*) FROM Tournament;" 2>/dev/null || echo "0")
+
+    if [ "${comp_count:-0}" -gt 0 ] 2>/dev/null; then
+        notify "INFO" "backup_before_update" "backing up ${comp_count} competition(s) before Ianseo update..."
+        if ! "$BACKUP_CMD" export --no-archive --quiet-unchanged --reason=pre-update; then
+            notify "WARN" "backup_before_update" "pre-update competition backup failed — continuing with update"
+        fi
+    fi
+}
+
+# ------------------------------------------------------------
+#  import_competitions — restore missing or modified .ianseo
+#    backups from /backups/competitions at container startup
+# ------------------------------------------------------------
+import_competitions()
+{
+    if [ "$IANSEO_AUTO_IMPORT" != "1" ]; then
+        notify "INFO" "import_competitions" "IANSEO_AUTO_IMPORT=${IANSEO_AUTO_IMPORT}, skipping automatic import"
+        return 0
+    fi
+
+    if [ ! -x "$BACKUP_CMD" ]; then
+        notify "WARN" "import_competitions" "${BACKUP_CMD} not found — skipping automatic import"
+        return 0
+    fi
+
+    notify "INFO" "import_competitions" "checking /backups/competitions for missing or updated competitions..."
+    if ! "$BACKUP_CMD" import; then
+        notify "WARN" "import_competitions" "one or more competition backups failed to import — container continues anyway"
+    fi
+}
+
+# ------------------------------------------------------------
+#  backup_loop — periodic background competition export
+#    Only writes files when competition data actually changes.
+# ------------------------------------------------------------
+backup_loop()
+{
+    local sleep_pid=""
+    # shellcheck disable=SC2329
+    _stop_backup_loop()
+    {
+        if [ -n "$sleep_pid" ]; then
+            kill "$sleep_pid" 2>/dev/null || true
+        fi
+        exit 0
+    }
+    trap _stop_backup_loop TERM INT
+
+    while true; do
+        sleep "$IANSEO_BACKUP_INTERVAL" &
+        sleep_pid=$!
+        wait "$sleep_pid" 2>/dev/null || exit 0
+        sleep_pid=""
+
+        if [ ! -f "$READY_FILE" ]; then
+            exit 0
+        fi
+
+        if ! "$BACKUP_CMD" export --quiet-unchanged; then
+            notify "WARN" "backup_loop" "periodic competition backup failed"
+        fi
+    done
+}
+
 # ============================================================
 #  Main script
 # ============================================================
@@ -604,6 +713,7 @@ notify "OK" "main (startup)" "web server is up"
 
 # Run the update unless disabled (e.g., offline competition mode)
 if [ "$IANSEO_AUTO_UPDATE" = "1" ]; then
+    backup_before_update
     if doUpdate "$IANSEO_UPDATE_FORCE"; then
         # Re-harden permissions (official updater sets 0666/0777) and clear OPcache
         harden_permissions 1
@@ -616,8 +726,27 @@ else
     notify "INFO" "main (update)" "IANSEO_AUTO_UPDATE=${IANSEO_AUTO_UPDATE}, skipping automatic update"
 fi
 
-# Mark container ready for Docker healthcheck now that updates & permissions are finalized
+# Import missing or modified competitions from /backups/competitions (after DB schema updates)
+import_competitions
+STARTUP_SYNC_DONE=1
+
+# Ensure any pre-existing DB competitions are backed up immediately on startup
+if [ "$IANSEO_BACKUP_ENABLED" = "1" ] && [ -x "$BACKUP_CMD" ]; then
+    if ! "$BACKUP_CMD" export --quiet-unchanged; then
+        notify "WARN" "main (backup)" "initial competition backup failed — container continues anyway"
+    fi
+fi
+
+# Mark container ready for Docker healthcheck now that updates, imports & permissions are finalized
 touch "$READY_FILE"
+
+# Start periodic background backup loop if enabled
+if [ "$IANSEO_BACKUP_ENABLED" = "1" ] && [ "$IANSEO_BACKUP_INTERVAL" -gt 0 ] && [ -x "$BACKUP_CMD" ]; then
+    backup_loop &
+    BACKUP_LOOP_PID=$!
+    notify "INFO" "main (backup)" "automatic competition backup active (every ${IANSEO_BACKUP_INTERVAL}s, keep=${IANSEO_BACKUP_KEEP})"
+fi
+
 notify "OK" "main" "Ianseo is ready — handing over to Apache"
 
 # Apache stays in the foreground (keeps the container alive)
