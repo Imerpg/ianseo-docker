@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.svg" width="400" alt="logo">
+  <img src="assets/logo.svg" width="400" alt="Logo Ianseo Docker">
 </p>
 
 # Ianseo Docker
@@ -12,9 +12,8 @@ Tout fonctionne dans des conteneurs (des environnements isolés) grâce à Docke
 
 > **En bref :** Docker s'occupe de l'installation, et Ianseo est prêt à l'emploi en quelques minutes.
 
-> ⚠️ **Projet en évolution :** tout n'a pas été testé, en particulier l'installation automatique des
-> modules Custom. Si quelque chose ne fonctionne pas, n'hésitez pas à
-> [ouvrir une issue](https://github.com/Imerpg/ianseo-docker/issues) ou, mieux, à proposer
+> ⚠️ **Projet en évolution :** si quelque chose ne fonctionne pas (notamment sur les modules Custom), n'hésitez pas à
+> [ouvrir une issue](https://github.com/Imerpg/ianseo-docker/issues) ou à proposer
 > une **pull request** avec votre correction. Toute contribution est la bienvenue !
 
 ---
@@ -82,53 +81,64 @@ cd ianseo-docker
 
 _Si vous ne souhaitez pas utiliser Git :_
 
-- Téléchargez l'archive ZIP du projet depuis GitHub.
-- Décompressez-la dans le dossier de votre choix.
-- Ouvrez un terminal dans ce dossier.
+1. Sur GitHub, cliquez sur le bouton vert **Code**, puis sur **Download ZIP**.
+2. Décompressez l'archive dans le dossier de votre choix.
+3. Ouvrez un terminal dans ce dossier :
+   - **Windows** : clic droit dans le dossier → _Ouvrir dans le Terminal_ (ou tapez `powershell` dans la barre d'adresse de l'Explorateur).
+   - **macOS** : clic droit sur le dossier → _Nouveau terminal au dossier_.
 
-<img src="assets/download-from-github.png" width="400" alt="download-from-github">
+<img src="assets/download-from-github.png" width="400" alt="Menu GitHub montrant le bouton vert Code puis l'option Download ZIP">
 
-### 2️⃣ Configurer (facultatif)
+### 2️⃣ Configurer (recommandé avant mise en réseau)
 
-Le projet fonctionne directement avec les paramètres par défaut. Pour personnaliser la configuration :
+Pour un test local rapide, le projet démarre directement avec ses valeurs par défaut (sans créer de `.env`).
 
-1. Dupliquez le fichier d'exemple :
+Pour personnaliser la configuration (notamment les mots de passe ou les modules Custom) :
 
-```sh
-cp .env-prod .env
-```
+1. Copiez le fichier d'exemple :
+
+   **Windows (Invite de commandes / CMD) :**
+   ```bat
+   copy .env.example .env
+   ```
+
+   **PowerShell, macOS et Linux :**
+   ```sh
+   cp .env.example .env
+   ```
 
 2. Éditez le fichier `.env` avec un éditeur de texte :
-    - `IANSEO_VERSION` : Version d'Ianseo à installer (format : `AAAAMMJJ`, ex. : `20250210`).
-    - `WEB_PORT` : Port d'accès web (par défaut : `80`).
-    - `MYSQL_ROOT_PASSWORD` : Mot de passe administrateur de la base de données.
-    - `MYSQL_DATABASE` : Nom de la base de données (par défaut : `ianseo`).
-    - `MYSQL_USER` : Nom d'utilisateur de la base de données (par défaut : `ianseo`).
-    - `MYSQL_PASSWORD` : Mot de passe utilisateur de la base de données.
-    - `IANSEO_MODULES` : Modules Custom à installer (`all` par défaut, `none` pour aucun, ou le nom d'un seul module, ex. `GUIDE`). Voir [Modules Custom](#modules-custom-optionnel).
-    - `IANSEO_MODULES_LANG` : Langue de l'installeur de modules (`en` ou `fr`).
+   - `IANSEO_VERSION` : version d'Ianseo à installer (format `AAAAMMJJ`, ex. `20250210`).
+   - `WEB_PORT` : port d'accès web (par défaut `80`).
+   - `WEB_BIND_ADDRESS` : interface réseau (`0.0.0.0` pour autoriser le réseau local/tablettes, `127.0.0.1` pour limiter à cet ordinateur).
+   - `MYSQL_ROOT_PASSWORD` : mot de passe administrateur de la base de données.
+   - `MYSQL_DATABASE` : nom de la base de données (par défaut `ianseo`).
+   - `MYSQL_USER` : nom d'utilisateur de la base de données (par défaut `ianseo`).
+   - `MYSQL_PASSWORD` : mot de passe utilisateur de la base de données.
+   - `IANSEO_MODULES` : modules Custom à installer (`none` par défaut, `all` pour tous, ou le nom d'un module, ex. `GUIDE`). Voir [Modules Custom](#modules-custom-optionnel).
+   - `IANSEO_MODULES_LANG` : langue de l'installeur de modules (`fr` ou `en`).
 
-> 🔐 **Sécurité :** Avant le premier démarrage, pensez à remplacer `MYSQL_ROOT_PASSWORD` et `MYSQL_PASSWORD` par des mots de passe forts.
+> 🔐 **Sécurité :** Avant le premier démarrage sur un réseau partagé (Wi-Fi de compétition, serveur), remplacez impérativement `MYSQL_ROOT_PASSWORD` et `MYSQL_PASSWORD` par des mots de passe forts.
 
 ### 3️⃣ Démarrer Ianseo
 
-Dans le terminal, lancez (copier coller) :
+Dans le terminal, lancez :
 
 ```sh
-docker compose up -d --build
+docker compose up -d --build --wait
 ```
 
-Docker réalise automatiquement les opérations suivantes :
+Docker réalise automatiquement les opérations suivantes et attend que l'application soit réellement prête :
 
-1. Téléchargement des composants d'Ianseo.
-2. Initialisation de la base de données MySQL.
-3. Installation des modules Custom (si activée).
-4. Configuration automatique des services.
-5. Démarrage de l'application.
+1. Construction de l'environnement PHP/Apache.
+2. Téléchargement d'Ianseo et initialisation de la base de données MySQL.
+3. Installation des modules Custom (si activés dans `.env`).
+4. Configuration automatique et démarrage de l'application.
 
-_Durée estimée : de quelques secondes à 5 minutes selon l'ordinateur._
+_Durée estimée au premier démarrage : 2 à 5 minutes selon votre connexion et votre ordinateur._  
+Pour suivre le détail en temps réel dans un autre terminal : `docker compose logs -f`.
 
-> ✅ **Mise à jour automatique :** Le système vérifie et applique automatiquement la dernière version d'Ianseo à chaque démarrage.
+> ✅ **Mise à jour automatique :** Ianseo vérifie et applique automatiquement sa dernière version à chaque démarrage du conteneur.
 
 ---
 
@@ -136,40 +146,49 @@ _Durée estimée : de quelques secondes à 5 minutes selon l'ordinateur._
 
 ### Accéder à Ianseo
 
-Une fois le démarrage terminé, ouvrez votre navigateur web à l'adresse suivante :
+Une fois la commande précédente terminée sans erreur, ouvrez votre navigateur web à l'adresse :
 
-**[http://localhost/ianseo/](http://localhost/ianseo/)**
-
-> 💡 _Note :_ N'oubliez pas d'inclure le `/` final dans l'URL.
+**[http://localhost/](http://localhost/)** (redirection automatique vers **[http://localhost/ianseo/](http://localhost/ianseo/)**)
 
 ---
 
 ## Mise à jour
 
-Pour appliquer la dernière version d'Ianseo, exécutez la commande suivante (copier coller) :
+### Mettre à jour Ianseo uniquement
+
+Ianseo vérifie les mises à jour à chaque démarrage. Un simple redémarrage suffit :
 
 ```sh
-docker compose down && docker compose up -d --build
+docker compose restart web
+```
+
+### Mettre à jour `ianseo-docker` (configuration / image Docker)
+
+Récupérez les derniers changements puis reconstruisez les conteneurs :
+
+```sh
+git pull
+docker compose up -d --build --wait
 ```
 
 ---
 
 ## Modules Custom (optionnel)
 
-Au premier démarrage, les modules du dépôt
-[IanseoModules](https://github.com/Steph-Krs/IanseoModules) sont installés automatiquement
-dans `Modules/Custom`.
+Les modules du dépôt [IanseoModules](https://github.com/Steph-Krs/IanseoModules) sont **désactivés par défaut** (`IANSEO_MODULES=none`).
 
-> ⚠️ **Non testé à fond :** cette fonctionnalité est récente. Si un module pose problème, merci de
-> le signaler ou de proposer une pull request.
+> ⚠️ **Fonctionnalité avancée :** l'installeur de modules est téléchargé depuis un commit épinglé de `Steph-Krs/IanseoModules`, vérifié par empreinte SHA-256 et exécuté sans privilèges `root` (`www-data`). Si un module pose problème, merci d'ouvrir une issue.
 
-- Pour choisir un seul module ou n'en installer aucun, modifiez `IANSEO_MODULES` dans le fichier `.env`.
+- Pour activer tous les modules ou un module précis, créez `.env` (étape 2) et définissez par exemple `IANSEO_MODULES=all` ou `IANSEO_MODULES=GUIDE`.
 - Les modules ne sont installés qu'une fois : ils ne sont pas écrasés aux redémarrages suivants.
-- Ensuite, chaque module se met à jour depuis Ianseo : page d'administration du module →
-  **Vérifier / Mettre à jour** (compte Root).
-- Pour forcer une réinstallation complète depuis GitHub, supprimez le dossier
-  `Modules/Custom/_shared` (ou réinitialisez l'installation) puis relancez
-  `docker compose up -d --build`.
+- Ensuite, chaque module se met à jour depuis Ianseo : page d'administration du module → **Vérifier / Mettre à jour** (compte Root).
+- Pour forcer une réinstallation complète des modules, supprimez le dossier `_shared` dans le conteneur puis redémarrez :
+
+```sh
+docker compose exec web rm -rf /var/www/html/ianseo/Modules/Custom/_shared
+docker compose restart web
+```
+
 - Description de chaque module : [README du dépôt IanseoModules](https://github.com/Steph-Krs/IanseoModules#modules-disponibles).
 
 ---
@@ -178,17 +197,24 @@ dans `Modules/Custom`.
 
 ### Q : Je reçois l'erreur « port already in use »
 
-R : Le port `80` est déjà utilisé par une autre application. Modifiez la variable `WEB_PORT` dans le fichier `.env` :
+R : Le port `80` est déjà utilisé par une autre application. Modifiez la variable `WEB_PORT` dans `.env` :
 
 ```env
 WEB_PORT=8080
 ```
 
-Accédez ensuite à l'application via : [http://localhost:8080/ianseo/](http://localhost:8080/ianseo/)
+Puis relancez `docker compose up -d --wait` et accédez à [http://localhost:8080/ianseo/](http://localhost:8080/ianseo/).
+
+### Q : Comment accéder à Ianseo depuis une tablette ou un autre PC sur le réseau local ?
+
+R : Par défaut, `WEB_BIND_ADDRESS=0.0.0.0` autorise l'accès sur le réseau local.
+1. Trouvez l'adresse IP locale de l'ordinateur hôte (`ipconfig` sur Windows, `ip a` sur Linux, Préférences Réseau sur macOS — ex. `192.168.1.42`).
+2. Sur la tablette connectée au même réseau, ouvrez `http://192.168.1.42/ianseo/` (en ajoutant `:8080` si vous avez changé `WEB_PORT`).
+3. Vérifiez que le pare-feu de l'ordinateur autorise le port choisi.
 
 ### Q : Comment arrêter Ianseo ?
 
-R : Dans le dossier du projet, exécutez (copier coller) :
+R : Dans le dossier du projet, exécutez :
 
 ```sh
 docker compose down
@@ -197,17 +223,14 @@ docker compose down
 ### Q : Comment redémarrer Ianseo ?
 
 R :
-(copier coller)
 
 ```sh
 docker compose restart
 ```
 
-_(Ou `docker compose down && docker compose up -d --build` si vous souhaitez aussi reconstruire les conteneurs)._
-
 ### Q : Où sont stockées mes données ?
 
-R : Les données de la base de données et les fichiers sont enregistrés dans des volumes Docker persistants. Elles restent conservées même après l'arrêt des conteneurs.
+R : La base de données et les fichiers sont enregistrés dans des volumes Docker persistants (`db_volume` et `web_volume`). Ils sont conservés même après `docker compose down`.
 
 ### Q : Comment réinitialiser complètement l'installation ?
 
@@ -215,7 +238,7 @@ R : ⚠️ **Attention : cette action supprime définitivement toutes vos donné
 
 ```sh
 docker compose down -v
-docker compose up -d --build
+docker compose up -d --build --wait
 ```
 
 ---
@@ -224,7 +247,7 @@ docker compose up -d --build
 
 ### Docker n'est pas reconnu ou ne répond pas
 
-- **Windows / macOS :** Vérifiez que Docker Desktop est bien lancé et actif.
+- **Windows / macOS :** Vérifiez que Docker Desktop est bien lancé et affiche le statut _Running_.
 - **Linux :** Assurez-vous que votre utilisateur appartient au groupe `docker` :
 
 ```sh
@@ -235,21 +258,32 @@ _Déconnectez-vous puis reconnectez-vous pour appliquer ce changement._
 
 ### L'accès à `http://localhost/ianseo/` échoue
 
-1. Assurez-vous que le service Docker est en cours d'exécution.
-2. Patientez 1 à 2 minutes après le lancement initial.
-3. Vérifiez les journaux d'erreurs avec la commande : `docker compose logs -f`
+1. Vérifiez l'état des conteneurs : `docker compose ps` (les services `web` et `db` doivent être `healthy`).
+2. Consultez les journaux : `docker compose logs -f`.
+
+### Erreur MySQL `Access denied` après modification du mot de passe dans `.env`
+
+Les mots de passe MySQL ne sont appliqués qu'à la **première création** du volume `db_volume`. Si vous changez `MYSQL_PASSWORD` après un premier démarrage, la base conserve l'ancien mot de passe.
+- S'il n'y a aucune donnée à conserver, réinitialisez les volumes (`docker compose down -v` puis `docker compose up -d --wait`).
+- Sinon, rétablissez l'ancien mot de passe dans `.env` ou modifiez le mot de passe directement dans MySQL avant de mettre à jour `.env`.
+
+### Erreur de téléchargement d'Ianseo (`failed to download Ianseo_...zip`)
+
+1. Vérifiez que l'ordinateur dispose d'un accès Internet.
+2. Vérifiez que la date `IANSEO_VERSION` dans `.env` correspond bien à une release officielle existante sur [ianseo.net](https://ianseo.net).
 
 ### Un module Custom ne s'installe pas ou ne fonctionne pas
 
-1. Consultez les journaux (`docker compose logs -f`) et cherchez les lignes `install_modules`.
-2. Vérifiez que le conteneur a accès à Internet (GitHub).
-3. Si le problème persiste, [ouvrez une issue](https://github.com/Imerpg/ianseo-docker/issues) en joignant les journaux.
+1. Vérifiez que `IANSEO_MODULES` n'est pas à `none` dans `.env`.
+2. Consultez les journaux (`docker compose logs web`) et cherchez les lignes `install_modules`.
+3. Vérifiez que le conteneur a accès à GitHub.
+4. Si le problème persiste, [ouvrez une issue](https://github.com/Imerpg/ianseo-docker/issues) en joignant les journaux.
 
 ---
 
 ## Contribuer
 
-Tout n'a pas été testé : vos retours sont précieux. Si quelque chose ne fonctionne pas, vous pouvez :
+Vos retours sont précieux. Si quelque chose ne fonctionne pas, vous pouvez :
 
 1. **Forker** le dépôt sur GitHub.
 2. Créer une branche et y faire votre correction.
