@@ -724,6 +724,345 @@ pub async fn execute_mysql_password_rotation(opts: MysqlRotationOptions<'_>) -> 
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IanseoBackupOutcome {
+    pub output: String,
+    pub lock_busy: bool,
+}
+
+/// Run `docker compose exec -T web ianseo-backup <args...>` handling `flock` lock timeouts
+/// gracefully so periodic background backups never surface as fatal errors.
+pub async fn run_ianseo_backup_cmd(
+    docker_bin: &Path,
+    workspace_dir: &Path,
+    subcommand_args: &[&str],
+    secrets: &[String],
+) -> Result<IanseoBackupOutcome, AppError> {
+    let mut cmd_args = Vec::with_capacity(1 + subcommand_args.len());
+    cmd_args.push("ianseo-backup");
+    cmd_args.extend_from_slice(subcommand_args);
+
+    let mut cmd = Command::new(docker_bin);
+    configure_command(&mut cmd);
+    let output = cmd
+        .current_dir(workspace_dir)
+        .args(["compose", "exec", "-T", "web"])
+        .args(&cmd_args)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
+
+    let stdout = redact_secrets(&String::from_utf8_lossy(&output.stdout), secrets);
+    let stderr = redact_secrets(&String::from_utf8_lossy(&output.stderr), secrets);
+    let combined = format!("{stdout}\n{stderr}");
+    let lower = combined.to_ascii_lowercase();
+
+    if lower.contains("another backup/import process is still running")
+        || lower.contains("lock timeout")
+    {
+        return Ok(IanseoBackupOutcome {
+            output: combined,
+            lock_busy: true,
+        });
+    }
+
+    if !output.status.success() {
+        return Err(classify_docker_error(&combined, None, None, secrets));
+    }
+
+    Ok(IanseoBackupOutcome {
+        output: stdout,
+        lock_busy: false,
+    })
+}
+
+pub struct SqlDumpOptions<'a> {
+    pub docker_bin: &'a Path,
+    pub workspace_dir: &'a Path,
+    pub mysql_root_password: &'a str,
+    pub mysql_database: &'a str,
+    pub target_path: &'a Path,
+    pub secrets: &'a [String],
+}
+
+/// Stream a full MySQL dump (`--single-transaction --routines --triggers`) atomically into
+/// `target_path` without exposing credentials in CLI arguments.
+pub async fn run_mysqldump_to_file(opts: SqlDumpOptions<'_>) -> Result<u64, AppError> {
+    use tokio::io::AsyncWriteExt;
+
+    if let Some(parent) = opts.target_path.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(|e| {
+            AppError::workspace(format!("Impossible de créer le dossier de destination : {e}"))
+        })?;
+    }
+
+    let tmp_path = opts.target_path.with_extension(format!("sql.tmp.{}", std::process::id()));
+
+    let mut cmd = Command::new(opts.docker_bin);
+    configure_command(&mut cmd);
+    cmd.current_dir(opts.workspace_dir)
+        .env("MYSQL_PWD", opts.mysql_root_password)
+        .args([
+            "compose",
+            "exec",
+            "-T",
+            "-e",
+            "MYSQL_PWD",
+            "db",
+            "mysqldump",
+            "-u",
+            "root",
+            "--single-transaction",
+            "--routines",
+            "--triggers",
+            opts.mysql_database,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
+
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AppError::workspace("Flux de sortie mysqldump indisponible."))?;
+    let mut stderr = child.stderr.take();
+
+    let mut file = tokio::fs::File::create(&tmp_path).await.map_err(|e| {
+        AppError::workspace(format!("Impossible de créer le fichier SQL temporaire : {e}"))
+    })?;
+
+    let stderr_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut err) = stderr {
+            let _ = tokio::io::AsyncReadExt::read_to_end(err, &mut buf).await;
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+
+    let bytes_copied = tokio::io::copy(&mut stdout, &mut file)
+        .await
+        .map_err(|e| AppError::workspace(format!("Erreur lors de l'écriture du dump SQL : {e}")))?;
+    let _ = file.flush().await;
+    drop(file);
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
+    let stderr_text = stderr_task.await.unwrap_or_default();
+
+    if !status.success() || bytes_copied == 0 {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        let msg = if stderr_text.trim().is_empty() {
+            "La sauvegarde SQL complète a échoué ou a produit un fichier vide.".to_string()
+        } else {
+            stderr_text
+        };
+        return Err(classify_docker_error(&msg, None, None, opts.secrets));
+    }
+
+    tokio::fs::rename(&tmp_path, opts.target_path)
+        .await
+        .map_err(|e| {
+            AppError::workspace(format!("Impossible de finaliser le fichier SQL : {e}"))
+        })?;
+
+    Ok(bytes_copied)
+}
+
+pub struct SqlRestoreOptions<'a> {
+    pub docker_bin: &'a Path,
+    pub workspace_dir: &'a Path,
+    pub mysql_root_password: &'a str,
+    pub mysql_database: &'a str,
+    pub source_path: &'a Path,
+    pub secrets: &'a [String],
+}
+
+/// Stream a `.sql` file from disk directly into MySQL via `docker compose exec -T db mysql`.
+pub async fn run_mysql_restore_from_file(opts: SqlRestoreOptions<'_>) -> Result<(), AppError> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut cmd = Command::new(opts.docker_bin);
+    configure_command(&mut cmd);
+    cmd.current_dir(opts.workspace_dir)
+        .env("MYSQL_PWD", opts.mysql_root_password)
+        .args([
+            "compose",
+            "exec",
+            "-T",
+            "-e",
+            "MYSQL_PWD",
+            "db",
+            "mysql",
+            "-u",
+            "root",
+            opts.mysql_database,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let mut src = tokio::fs::File::open(opts.source_path).await.map_err(|e| {
+            AppError::workspace(format!("Impossible d'ouvrir le fichier SQL à restaurer : {e}"))
+        })?;
+        tokio::io::copy(&mut src, &mut stdin)
+            .await
+            .map_err(|e| AppError::workspace(format!("Erreur d'envoi du fichier SQL : {e}")))?;
+        let _ = stdin.shutdown().await;
+    }
+
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
+
+    if !output.status.success() {
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Err(classify_docker_error(&combined, None, None, opts.secrets));
+    }
+
+    Ok(())
+}
+
+/// Remove a specific Docker volume (e.g., `<project>_web_volume` during a targeted version reinstall).
+pub async fn remove_named_volume(
+    docker_bin: &Path,
+    volume_name: &str,
+    secrets: &[String],
+) -> Result<(), AppError> {
+    let mut cmd = Command::new(docker_bin);
+    configure_command(&mut cmd);
+    let output = cmd
+        .args(["volume", "rm", "-f", volume_name])
+        .output()
+        .await
+        .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(classify_docker_error(&stderr, None, None, secrets));
+    }
+    Ok(())
+}
+
+/// Extract clean human-readable status from `web_prep.sh` `showProcess` lines during Ianseo updates.
+pub fn parse_show_process_status(line: &str) -> Option<String> {
+    let idx = line.find("showProcess")?;
+    let after = &line[idx..];
+    let (_, msg) = after.split_once(':')?;
+    let cleaned = msg.trim();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.to_string())
+    }
+}
+
+/// Run a Compose lifecycle command while tailing `web` container logs in parallel so live
+/// `web_prep.sh` & `showProcess` updates stream directly to the UI progress bar.
+pub async fn run_compose_watching_web_logs<F>(
+    opts: ComposeRunOptions<'_>,
+    on_progress: F,
+) -> Result<String, AppError>
+where
+    F: Fn(ProgressEvent) + Send + Sync + 'static,
+{
+    let callback = std::sync::Arc::new(on_progress);
+    let since_ts = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let docker_bin_owned = opts.docker_bin.to_path_buf();
+    let ws_owned = opts.workspace_dir.to_path_buf();
+    let op_owned = opts.operation.to_string();
+    let secrets_owned = opts.secrets.to_vec();
+    let cb_watcher = callback.clone();
+
+    let watcher = tokio::spawn(async move {
+        // Brief delay so newly recreated web container is visible to `compose logs`
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        let mut cmd = Command::new(&docker_bin_owned);
+        configure_command(&mut cmd);
+        cmd.current_dir(&ws_owned)
+            .args([
+                "compose",
+                "logs",
+                "--follow",
+                "--no-color",
+                "--since",
+                &since_ts,
+                "web",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let Ok(mut child) = cmd.spawn() else {
+            return;
+        };
+        let Some(stdout) = child.stdout.take() else {
+            return;
+        };
+        let mut lines = BufReader::new(stdout).lines();
+
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => {
+                    let _ = child.kill().await;
+                    break;
+                }
+                next = lines.next_line() => {
+                    match next {
+                        Ok(Some(raw)) => {
+                            let safe = redact_secrets(&raw, &secrets_owned);
+                            if let Some(sp) = parse_show_process_status(&safe) {
+                                cb_watcher(ProgressEvent {
+                                    operation: op_owned.clone(),
+                                    step_index: 4,
+                                    total_steps: 5,
+                                    percent: 85,
+                                    label: format!("Mise à jour d'Ianseo : {sp}"),
+                                    detail_line: Some(safe),
+                                });
+                            } else if let Some((step, pct, lbl)) = parse_progress_milestone(&safe) {
+                                cb_watcher(ProgressEvent {
+                                    operation: op_owned.clone(),
+                                    step_index: step,
+                                    total_steps: 5,
+                                    percent: pct,
+                                    label: lbl.to_string(),
+                                    detail_line: Some(safe),
+                                });
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        }
+    });
+
+    let cb_main = callback.clone();
+    let result = run_compose_streaming(opts, move |ev| cb_main(ev)).await;
+    let _ = stop_tx.send(());
+    let _ = watcher.await;
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -886,5 +1225,83 @@ exit 0
         let recorded_args_after = std::fs::read_to_string(&args_log).unwrap();
         assert!(recorded_args_after.contains("/var/www/html/ianseo/Modules/Custom/_shared"));
         assert!(recorded_args_after.contains("/var/www/html/ianseo/Modules/Custom/GUIDE"));
+    }
+
+    #[test]
+    fn parses_show_process_status_lines() {
+        assert_eq!(
+            parse_show_process_status(
+                "ianseo-web-1 | 2026-06-01T10:00:00Z [INFO] showProcess: Extracting files (45%)"
+            ),
+            Some("Extracting files (45%)".to_string())
+        );
+        assert_eq!(parse_show_process_status("unrelated line"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mock_docker_mysqldump_restore_and_lock_busy() {
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::TempDir;
+
+        let tmp = TempDir::new().unwrap();
+        let fake_docker = tmp.path().join("docker");
+        let restored_capture = tmp.path().join("restored.sql");
+        let dump_target = tmp.path().join("out/backup.sql");
+
+        let script = format!(
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+               *mysqldump*)\n\
+                 echo \"-- MySQL dump mock (pwd=${{MYSQL_PWD}})\"\n\
+                 echo \"CREATE TABLE Tournament (ToId INT);\"\n\
+                 exit 0\n\
+                 ;;\n\
+               *\" mysql -u root \"*)\n\
+                 cat > \"{}\"\n\
+                 exit 0\n\
+                 ;;\n\
+               *\"ianseo-backup export\"*)\n\
+                 echo \"2026-06-01T10:00:00Z [WARN] ianseo-backup: another backup/import process is still running\" >&2\n\
+                 exit 1\n\
+                 ;;\n\
+             esac\n\
+             exit 0\n",
+            restored_capture.display()
+        );
+        std::fs::write(&fake_docker, script).unwrap();
+        std::fs::set_permissions(&fake_docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let bytes = run_mysqldump_to_file(SqlDumpOptions {
+            docker_bin: &fake_docker,
+            workspace_dir: tmp.path(),
+            mysql_root_password: "RootSecret_99",
+            mysql_database: "ianseo",
+            target_path: &dump_target,
+            secrets: &["RootSecret_99".to_string()],
+        })
+        .await
+        .unwrap();
+        assert!(bytes > 0);
+        assert!(dump_target.is_file());
+
+        run_mysql_restore_from_file(SqlRestoreOptions {
+            docker_bin: &fake_docker,
+            workspace_dir: tmp.path(),
+            mysql_root_password: "RootSecret_99",
+            mysql_database: "ianseo",
+            source_path: &dump_target,
+            secrets: &["RootSecret_99".to_string()],
+        })
+        .await
+        .unwrap();
+        assert!(std::fs::read_to_string(&restored_capture)
+            .unwrap()
+            .contains("CREATE TABLE Tournament"));
+
+        let lock_res = run_ianseo_backup_cmd(&fake_docker, tmp.path(), &["export"], &[])
+            .await
+            .unwrap();
+        assert!(lock_res.lock_busy);
     }
 }
