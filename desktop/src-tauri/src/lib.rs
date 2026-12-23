@@ -66,6 +66,14 @@ pub fn run() {
             commands::restart_stack,
             commands::apply_port_fix,
             commands::restore_env_backup,
+            commands::get_custom_modules_catalog,
+            commands::save_env_settings,
+            commands::rotate_database_passwords,
+            commands::start_log_stream,
+            commands::stop_log_stream,
+            commands::get_buffered_logs,
+            commands::clear_buffered_logs,
+            commands::export_diagnostic_report,
         ])
         .run(tauri::generate_context!())
         .expect("erreur lors du lancement de l'application Ianseo Docker");
