@@ -1,293 +1,135 @@
 <p align="center">
-  <img src="assets/logo.svg" width="400" alt="logo">
+  <img src="assets/logo.svg" width="300" alt="Logo Ianseo Docker">
 </p>
 
-# Ianseo Docker
+<h1 align="center">Ianseo Docker</h1>
 
-> **Une solution clé en main pour déployer Ianseo en 3 étapes, même sans compétences en informatique !**
+<p align="center">
+  Déploiement conteneurisé et automatisé d'<a href="https://ianseo.net">Ianseo</a> (gestion de compétitions de tir à l'arc) avec PHP 8.3, Apache et MySQL 9.7.
+</p>
 
-Ianseo Docker est un outil qui installe automatiquement **Ianseo** (le logiciel de référence pour la gestion de compétitions de tir à l'arc) sur votre ordinateur, **sans aucune configuration manuelle**.
-
-Tout fonctionne dans des conteneurs (des environnements isolés) grâce à Docker, ce qui garantit que votre ordinateur reste propre et que l'application fonctionne du premier coup.
-
-> **En bref :** Docker s'occupe de l'installation, et Ianseo est prêt à l'emploi en quelques minutes.
-
-> ⚠️ **Projet en évolution :** tout n'a pas été testé, en particulier l'installation automatique des
-> modules Custom. Si quelque chose ne fonctionne pas, n'hésitez pas à
-> [ouvrir une issue](https://github.com/Imerpg/ianseo-docker/issues) ou, mieux, à proposer
-> une **pull request** avec votre correction. Toute contribution est la bienvenue !
-
----
-
-## Table des matières
-
-- [Prérequis](#prérequis)
-- [Installation rapide (3 étapes)](#installation-rapide-3-étapes)
-- [Première utilisation](#première-utilisation)
-- [Mise à jour](#mise-à-jour)
-- [Modules Custom (optionnel)](#modules-custom-optionnel)
-- [Questions fréquentes (FAQ)](#questions-fréquentes-faq)
-- [Dépannage](#dépannage)
-- [Contribuer](#contribuer)
-- [À propos d'Ianseo](#à-propos-dianseo)
-- [Licence et crédits](#licence-et-crédits)
+<p align="center">
+  <a href="https://github.com/Imerpg/ianseo-docker/actions/workflows/ci.yml"><img src="https://github.com/Imerpg/ianseo-docker/actions/workflows/ci.yml/badge.svg" alt="Statut CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0-blue.svg" alt="Licence GNU GPL v3.0"></a>
+</p>
 
 ---
 
 ## Prérequis
 
-### 🐳 Installer Docker
-
-Docker est indispensable pour exécuter cet installateur.
-
-#### Sur Windows 10/11
-
-1. Téléchargez Docker Desktop depuis le [site officiel de Docker](https://www.docker.com/products/docker-desktop/).
-2. Installez-le en suivant les instructions (conservez les options par défaut).
-3. Redémarrez votre ordinateur si nécessaire.
-4. Lancez Docker Desktop (attendez que le statut indique _Running_).
-
-#### Sur macOS
-
-1. Téléchargez Docker Desktop depuis le [site officiel de Docker](https://www.docker.com/products/docker-desktop/).
-2. Installez l'application puis lancez-la.
-
-#### Sur Linux (Ubuntu/Debian)
-
-Ouvrez un terminal et exécutez :
-
-```sh
-sudo apt update && sudo apt install docker.io docker-compose-v2 -y
-sudo systemctl enable --now docker
-```
-
-Pour vérifier que Docker est correctement installé, tapez :
-
-```sh
-docker --version
-```
+- **Windows / macOS** : [Docker Desktop](https://www.docker.com/products/docker-desktop/) (statut _Running_).
+- **Linux (Debian/Ubuntu)** : Docker Engine et Docker Compose v2 :
+  ```sh
+  sudo apt update && sudo apt install -y docker.io docker-compose-v2
+  sudo systemctl enable --now docker
+  ```
 
 ---
 
-## Installation rapide (3 étapes)
+## Démarrage rapide
 
-### 1️⃣ Télécharger le projet
-
-Ouvrez un terminal et exécutez :
+### 1. Récupérer le dépôt
 
 ```sh
-git clone https://github.com/Imerpg/ianseo-docker.git ianseo-docker
+git clone https://github.com/Imerpg/ianseo-docker.git
 cd ianseo-docker
 ```
 
-_Si vous ne souhaitez pas utiliser Git :_
+<details>
+<summary>Alternative sans Git (archive ZIP)</summary>
 
-- Téléchargez l'archive ZIP du projet depuis GitHub.
-- Décompressez-la dans le dossier de votre choix.
-- Ouvrez un terminal dans ce dossier.
+1. Sur GitHub, cliquez sur **Code** puis **Download ZIP**.
+2. Extrayez l'archive et ouvrez un terminal dans le dossier extrait.
 
-<img src="assets/download-from-github.png" width="400" alt="download-from-github">
+<img src="assets/download-from-github.png" width="360" alt="Menu GitHub montrant le bouton Code puis l'option Download ZIP">
 
-### 2️⃣ Configurer (facultatif)
+</details>
 
-Le projet fonctionne directement avec les paramètres par défaut. Pour personnaliser la configuration :
+### 2. Configurer l'environnement _(recommandé avant déploiement réseau)_
 
-1. Dupliquez le fichier d'exemple :
-
-```sh
-cp .env-prod .env
-```
-
-2. Éditez le fichier `.env` avec un éditeur de texte :
-    - `IANSEO_VERSION` : Version d'Ianseo à installer (format : `AAAAMMJJ`, ex. : `20250210`).
-    - `WEB_PORT` : Port d'accès web (par défaut : `80`).
-    - `MYSQL_ROOT_PASSWORD` : Mot de passe administrateur de la base de données.
-    - `MYSQL_DATABASE` : Nom de la base de données (par défaut : `ianseo`).
-    - `MYSQL_USER` : Nom d'utilisateur de la base de données (par défaut : `ianseo`).
-    - `MYSQL_PASSWORD` : Mot de passe utilisateur de la base de données.
-    - `IANSEO_MODULES` : Modules Custom à installer (`all` par défaut, `none` pour aucun, ou le nom d'un seul module, ex. `GUIDE`). Voir [Modules Custom](#modules-custom-optionnel).
-    - `IANSEO_MODULES_LANG` : Langue de l'installeur de modules (`en` ou `fr`).
-
-> 🔐 **Sécurité :** Avant le premier démarrage, pensez à remplacer `MYSQL_ROOT_PASSWORD` et `MYSQL_PASSWORD` par des mots de passe forts.
-
-### 3️⃣ Démarrer Ianseo
-
-Dans le terminal, lancez (copier coller) :
+Le projet démarre avec des valeurs par défaut en local. Pour personnaliser les identifiants, le port ou les modules :
 
 ```sh
-docker compose up -d --build
+# PowerShell, macOS, Linux
+cp .env.example .env
 ```
 
-Docker réalise automatiquement les opérations suivantes :
+```bat
+:: Windows (CMD)
+copy .env.example .env
+```
 
-1. Téléchargement des composants d'Ianseo.
-2. Initialisation de la base de données MySQL.
-3. Installation des modules Custom (si activée).
-4. Configuration automatique des services.
-5. Démarrage de l'application.
+> **Sécurité :** modifiez impérativement `MYSQL_PASSWORD` et `MYSQL_ROOT_PASSWORD` avant toute exposition sur un réseau partagé.
 
-_Durée estimée : de quelques secondes à 5 minutes selon l'ordinateur._
+### 3. Lancer la stack
 
-> ✅ **Mise à jour automatique :** Le système vérifie et applique automatiquement la dernière version d'Ianseo à chaque démarrage.
+```sh
+docker compose up -d --build --wait
+```
+
+Docker construit l'image, télécharge Ianseo, initialise MySQL et attend que l'application réponde (2 à 5 min au premier lancement).  
+Ouvrez ensuite **[http://localhost/](http://localhost/)** (redirection automatique vers `/ianseo/`).
 
 ---
 
-## Première utilisation
+## Configuration (`.env`)
 
-### Accéder à Ianseo
+| Variable | Défaut | Description |
+| --- | --- | --- |
+| `IANSEO_VERSION` | `20250210` | Version d'Ianseo à installer (`AAAAMMJJ`) |
+| `WEB_PORT` | `80` | Port HTTP exposé sur l'hôte |
+| `WEB_BIND_ADDRESS` | `0.0.0.0` | Interface d'écoute (`0.0.0.0` réseau local, `127.0.0.1` local uniquement) |
+| `MYSQL_DATABASE` | `ianseo` | Nom de la base de données |
+| `MYSQL_USER` | `ianseo` | Utilisateur applicatif MySQL |
+| `MYSQL_PASSWORD` | `ianseo` | Mot de passe applicatif MySQL |
+| `MYSQL_ROOT_PASSWORD` | `ianseo_root` | Mot de passe administrateur MySQL |
+| `IANSEO_MODULES` | `none` | Modules Custom : `none`, `all` ou un nom de module (ex. `GUIDE`) |
+| `IANSEO_MODULES_LANG` | `fr` | Langue de l'installeur de modules (`fr` ou `en`) |
 
-Une fois le démarrage terminé, ouvrez votre navigateur web à l'adresse suivante :
-
-**[http://localhost/ianseo/](http://localhost/ianseo/)**
-
-> 💡 _Note :_ N'oubliez pas d'inclure le `/` final dans l'URL.
-
----
-
-## Mise à jour
-
-Pour appliquer la dernière version d'Ianseo, exécutez la commande suivante (copier coller) :
-
-```sh
-docker compose down && docker compose up -d --build
-```
+Les options avancées (`DB_HOST`, `MYSQL_SSL_SKIP`, `IANSEO_UPDATE_FORCE`, etc.) sont documentées dans [.env.example](.env.example).
 
 ---
 
-## Modules Custom (optionnel)
+## Commandes courantes
 
-Au premier démarrage, les modules du dépôt
-[IanseoModules](https://github.com/Steph-Krs/IanseoModules) sont installés automatiquement
-dans `Modules/Custom`.
+| Action | Commande |
+| --- | --- |
+| Suivre les journaux | `docker compose logs -f` |
+| Mettre à jour Ianseo _(auto-update au démarrage)_ | `docker compose restart web` |
+| Mettre à jour `ianseo-docker` | `git pull` puis `docker compose up -d --build --wait` |
+| Arrêter les conteneurs _(données conservées)_ | `docker compose down` |
+| Réinitialiser complètement _(supprime les données)_ | `docker compose down -v` puis `docker compose up -d --build --wait` |
 
-> ⚠️ **Non testé à fond :** cette fonctionnalité est récente. Si un module pose problème, merci de
-> le signaler ou de proposer une pull request.
-
-- Pour choisir un seul module ou n'en installer aucun, modifiez `IANSEO_MODULES` dans le fichier `.env`.
-- Les modules ne sont installés qu'une fois : ils ne sont pas écrasés aux redémarrages suivants.
-- Ensuite, chaque module se met à jour depuis Ianseo : page d'administration du module →
-  **Vérifier / Mettre à jour** (compte Root).
-- Pour forcer une réinstallation complète depuis GitHub, supprimez le dossier
-  `Modules/Custom/_shared` (ou réinitialisez l'installation) puis relancez
-  `docker compose up -d --build`.
-- Description de chaque module : [README du dépôt IanseoModules](https://github.com/Steph-Krs/IanseoModules#modules-disponibles).
+Les données et fichiers sont stockés dans les volumes Docker persistants `db_volume` et `web_volume`.
 
 ---
 
-## Questions fréquentes (FAQ)
+## Modules Custom (`IanseoModules`)
 
-### Q : Je reçois l'erreur « port already in use »
+Les modules communautaires [Steph-Krs/IanseoModules](https://github.com/Steph-Krs/IanseoModules#modules-disponibles) sont **désactivés par défaut** (`IANSEO_MODULES=none`).
 
-R : Le port `80` est déjà utilisé par une autre application. Modifiez la variable `WEB_PORT` dans le fichier `.env` :
-
-```env
-WEB_PORT=8080
-```
-
-Accédez ensuite à l'application via : [http://localhost:8080/ianseo/](http://localhost:8080/ianseo/)
-
-### Q : Comment arrêter Ianseo ?
-
-R : Dans le dossier du projet, exécutez (copier coller) :
-
-```sh
-docker compose down
-```
-
-### Q : Comment redémarrer Ianseo ?
-
-R :
-(copier coller)
-
-```sh
-docker compose restart
-```
-
-_(Ou `docker compose down && docker compose up -d --build` si vous souhaitez aussi reconstruire les conteneurs)._
-
-### Q : Où sont stockées mes données ?
-
-R : Les données de la base de données et les fichiers sont enregistrés dans des volumes Docker persistants. Elles restent conservées même après l'arrêt des conteneurs.
-
-### Q : Comment réinitialiser complètement l'installation ?
-
-R : ⚠️ **Attention : cette action supprime définitivement toutes vos données.**
-
-```sh
-docker compose down -v
-docker compose up -d --build
-```
+- Pour les installer au premier démarrage, renseignez `IANSEO_MODULES=all` (ou un module précis, ex. `GUIDE`) dans `.env`.
+- L'installeur est téléchargé depuis un commit épinglé, contrôlé par empreinte SHA-256 et exécuté sous `www-data`.
+- Les mises à jour ultérieures se font depuis Ianseo (page d'administration du module). Pour forcer une réinstallation :
+  ```sh
+  docker compose exec web rm -rf /var/www/html/ianseo/Modules/Custom/_shared
+  docker compose restart web
+  ```
 
 ---
 
 ## Dépannage
 
-### Docker n'est pas reconnu ou ne répond pas
-
-- **Windows / macOS :** Vérifiez que Docker Desktop est bien lancé et actif.
-- **Linux :** Assurez-vous que votre utilisateur appartient au groupe `docker` :
-
-```sh
-sudo usermod -aG docker $USER
-```
-
-_Déconnectez-vous puis reconnectez-vous pour appliquer ce changement._
-
-### L'accès à `http://localhost/ianseo/` échoue
-
-1. Assurez-vous que le service Docker est en cours d'exécution.
-2. Patientez 1 à 2 minutes après le lancement initial.
-3. Vérifiez les journaux d'erreurs avec la commande : `docker compose logs -f`
-
-### Un module Custom ne s'installe pas ou ne fonctionne pas
-
-1. Consultez les journaux (`docker compose logs -f`) et cherchez les lignes `install_modules`.
-2. Vérifiez que le conteneur a accès à Internet (GitHub).
-3. Si le problème persiste, [ouvrez une issue](https://github.com/Imerpg/ianseo-docker/issues) en joignant les journaux.
+- **Port `80` déjà utilisé (`port already in use`)** : définissez `WEB_PORT=8080` dans `.env`, relancez `docker compose up -d --wait`, puis accédez à `http://localhost:8080/`.
+- **Accès depuis le réseau local (tablettes / arbitres)** : utilisez `http://<IP_LOCALE>/ianseo/` (avec `WEB_BIND_ADDRESS=0.0.0.0`) et autorisez le port dans le pare-feu de l'hôte.
+- **Erreur MySQL `Access denied` après changement de mot de passe** : les mots de passe ne sont appliqués qu'à la création initiale de `db_volume`. Conservez l'ancien mot de passe, modifiez-le dans MySQL, ou réinitialisez avec `docker compose down -v` si aucune donnée n'est à conserver.
+- **Conteneur bloqué ou erreur d'installation** : vérifiez `docker compose ps` (statut `healthy` attendu) et les logs via `docker compose logs web`.
 
 ---
 
-## Contribuer
+## Contribution & Licence
 
-Tout n'a pas été testé : vos retours sont précieux. Si quelque chose ne fonctionne pas, vous pouvez :
+Les issues et pull requests sont les bienvenues sur [GitHub](https://github.com/Imerpg/ianseo-docker/issues).
 
-1. **Forker** le dépôt sur GitHub.
-2. Créer une branche et y faire votre correction.
-3. Ouvrir une **pull request** en décrivant le problème et votre solution.
-
-Pour un simple signalement, une [issue](https://github.com/Imerpg/ianseo-docker/issues) suffit.
-
----
-
-## À propos d'Ianseo
-
-### Qu'est-ce qu'Ianseo ?
-
-Ianseo est le logiciel open source de référence pour l'organisation et la gestion des compétitions de tir à l'arc. Utilisé à l'échelle internationale, il est conforme aux règlements officiels de World Archery.
-
-Fonctionnalités principales :
-
-- Gestion des inscriptions et des tireurs
-- Planification des départs et cibles
-- Saisie et calcul automatique des scores
-- Édition des résultats, classements et feuilles de marque
-
-Site officiel : [ianseo.net](https://ianseo.net)
-
-### Pourquoi utiliser cette version Docker ?
-
-L'installation classique d'Ianseo nécessite l'administration d'un serveur web (Apache/Nginx), la configuration d'une base de données MySQL et la gestion de modules PHP. Cet installateur encapsule l'ensemble de ces dépendances pour un déploiement immédiat.
-
----
-
-## Licence et crédits
-
-Ce projet est distribué sous licence **GNU GPL v3.0**. Consultez le fichier `LICENSE` pour plus de détails.
-
-### Crédits
-
-- **Ianseo** : Développé par l'équipe Ianseo et soutenu par World Archery.
-- **Ianseo Docker** : Proposé par [Imerpg](https://github.com/Imerpg) pour simplifier le déploiement.
-- **Modules Custom** : [IanseoModules](https://github.com/Steph-Krs/IanseoModules) par @Steph-Krs.
-
-_Note : Ce projet est une initiative indépendante et n'est ni affilié ni officiel auprès de l'équipe Ianseo ou de World Archery._
+Distribué sous licence **GNU GPL v3.0** ([LICENSE](LICENSE)).  
+Projet indépendant basé sur [Ianseo](https://ianseo.net) et compatible avec [IanseoModules](https://github.com/Steph-Krs/IanseoModules) — non affilié officiellement à Ianseo ou World Archery.

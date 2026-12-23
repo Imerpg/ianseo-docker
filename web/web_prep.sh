@@ -4,24 +4,30 @@
 #  web_prep.sh — Ianseo preparation and startup script
 # ============================================================
 
-set -e
+set -euo pipefail
 
 # ------------------------------------------------------------
 #  notify — single, centralised logging hook
 #    Levels: INFO | OK | WARN | ERROR
-#    Every status message in the script goes through here.
-#    Extend the hook (webhook, email, monitoring...) and all
-#    messages — success included — are automatically sent.
+#    WARN/ERROR are written to stderr; INFO/OK to stdout.
 # ------------------------------------------------------------
 notify()
 {
     local level="$1"
     local context="$2"
     local detail="$3"
-    echo "[${level}] ${context}: ${detail}"
+    local ts
+    ts="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+    local line="${ts} [${level}] ${context}: ${detail}"
+
+    if [ "$level" = "WARN" ] || [ "$level" = "ERROR" ]; then
+        printf '%s\n' "$line" >&2
+    else
+        printf '%s\n' "$line"
+    fi
     # Hook for future: send every level (or filter on ERROR/WARN):
-    # curl -sf -X POST "$WEBHOOK_URL" \
-    #     -d "{\"text\":\"[${level}] ${context}: ${detail}\"}" || true
+    # curl -sf --connect-timeout 5 --max-time 10 -X POST "$WEBHOOK_URL" \
+    #     -d "{\"text\":\"${line}\"}" || true
 }
 
 # ------------------------------------------------------------
@@ -42,15 +48,75 @@ IANSEO_ZIP="/tmp/Ianseo_${IANSEO_VERSION}.zip"
 INSTALL_DIR="/var/www/html/ianseo"
 INDEX_PHP="$INSTALL_DIR/Install/index.php"
 CONFIG_FILE="$INSTALL_DIR/Common/config.inc.php"
-DB_HOST="${DB_HOST:-ianseo-install-db-1}"
+DB_HOST="${DB_HOST:-db}"
+MYSQL_SSL_SKIP="${MYSQL_SSL_SKIP:-1}"
 IANSEO_URL="${IANSEO_URL:-http://localhost/ianseo/Update/index-action.php}"
 IANSEO_UPDATE_USER="${IANSEO_UPDATE_USER:-}"
 IANSEO_UPDATE_PASS="${IANSEO_UPDATE_PASS:-}"
+IANSEO_UPDATE_FORCE="${IANSEO_UPDATE_FORCE:-0}"
 
-IANSEO_MODULES="${IANSEO_MODULES:-all}"
-IANSEO_MODULES_LANG="${IANSEO_MODULES_LANG:-en}"
+IANSEO_MODULES="${IANSEO_MODULES:-none}"
+IANSEO_MODULES_LANG="${IANSEO_MODULES_LANG:-fr}"
 CUSTOM_DIR="$INSTALL_DIR/Modules/Custom"
-MODULES_INSTALL_URL="https://raw.githubusercontent.com/Steph-Krs/IanseoModules/main/install.sh"
+# Pinned commit SHA and expected SHA-256 of Steph-Krs/IanseoModules install.sh
+MODULES_INSTALL_REF="${IANSEO_MODULES_REF:-01774ecd34bd8fd5e9545995a3fa3464f411b336}"
+MODULES_INSTALL_SHA256="${IANSEO_MODULES_SHA256:-68bd473e4c6c48e1f2fbacc118f9dd6ae6df89256e1ebf03e53042ce30e6f22f}"
+MODULES_INSTALL_URL="https://raw.githubusercontent.com/Steph-Krs/IanseoModules/${MODULES_INSTALL_REF}/install.sh"
+
+MYSQL_SSL_ARGS=()
+if [ "$MYSQL_SSL_SKIP" = "1" ]; then
+    MYSQL_SSL_ARGS+=(--skip-ssl)
+fi
+
+NEEDS_PERMISSIONS=0
+API_RESP=""
+APACHE_PID=""
+
+# ------------------------------------------------------------
+#  Helpers
+# ------------------------------------------------------------
+php_quote()
+{
+    VAL="$1" php -r 'echo var_export(getenv("VAL"), true);'
+}
+
+ianseo_api_call()
+{
+    local context="$1"
+    shift
+    local resp error msg
+
+    resp=$(curl -fsS --connect-timeout 10 --max-time 60 -X POST "$IANSEO_URL" "$@" 2>&1) || {
+        notify "ERROR" "$context" "curl failed: ${resp:-no output}"
+        return 1
+    }
+
+    error=$(printf '%s' "$resp" | jq -r '.error // 1' 2>/dev/null) || error=""
+    if [ -z "$error" ]; then
+        notify "ERROR" "$context" "invalid JSON: ${resp:0:200}"
+        return 1
+    fi
+    if [ "$error" != "0" ]; then
+        msg=$(printf '%s' "$resp" | jq -r '.msg // "no message provided"')
+        notify "ERROR" "$context" "${msg}"
+        return 1
+    fi
+
+    API_RESP="$resp"
+    return 0
+}
+
+shutdown_apache()
+{
+    if [ -n "$APACHE_PID" ] && kill -0 "$APACHE_PID" 2>/dev/null; then
+        notify "INFO" "main" "forwarding shutdown signal to Apache (PID ${APACHE_PID})..."
+        kill -WINCH "$APACHE_PID" 2>/dev/null || true
+        wait "$APACHE_PID" 2>/dev/null || true
+    fi
+    exit 0
+}
+
+trap shutdown_apache SIGTERM SIGINT SIGWINCH
 
 # ------------------------------------------------------------
 #  directory_prep
@@ -80,12 +146,15 @@ download_ianseo()
     fi
 
     notify "INFO" "download_ianseo" "downloading Ianseo version ${IANSEO_VERSION}..."
-    if ! curl -fL "https://ianseo.net/Release/Ianseo_${IANSEO_VERSION}.zip" -o "$IANSEO_ZIP"; then
+    if ! curl -fsSL --connect-timeout 15 --max-time 300 \
+        "https://ianseo.net/Release/Ianseo_${IANSEO_VERSION}.zip" -o "$IANSEO_ZIP"; then
         notify "ERROR" "download_ianseo" "failed to download Ianseo_${IANSEO_VERSION}.zip"
+        rm -f "$IANSEO_ZIP"
         exit 1
     fi
     if [ ! -s "$IANSEO_ZIP" ]; then
         notify "ERROR" "download_ianseo" "downloaded file is empty or corrupted"
+        rm -f "$IANSEO_ZIP"
         exit 1
     fi
     notify "OK" "download_ianseo" "download completed"
@@ -103,34 +172,51 @@ extract_ianseo_zip()
             exit 1
         fi
         rm -f "$IANSEO_ZIP"
+        NEEDS_PERMISSIONS=1
         notify "OK" "extract_ianseo_zip" "extraction completed"
     fi
 }
 
 # ------------------------------------------------------------
 #  ianseo_tweaks
-#    1. Set the database host in Install/index.php
-#    2. Fix a known typo in UpdateDb.inc.php (MD5-guarded)
+#    1. Set the database host in Install/index.php (if present)
+#    2. Fix legacy typo in Common/UpdateDb.inc.php (MD5-guarded:
+#       legacy release where safe_fetch($q) should be safe_fetch($t))
 # ------------------------------------------------------------
 ianseo_tweaks()
 {
-    notify "INFO" "ianseo_tweaks" "modifying ${INDEX_PHP}..."
     if [ ! -f "$INDEX_PHP" ]; then
-        notify "ERROR" "ianseo_tweaks" "file ${INDEX_PHP} not found"
-        exit 1
+        if [ -f "$CONFIG_FILE" ]; then
+            notify "INFO" "ianseo_tweaks" "${INDEX_PHP} not present and config exists, skipping Install tweak"
+        else
+            notify "ERROR" "ianseo_tweaks" "file ${INDEX_PHP} not found"
+            exit 1
+        fi
+    else
+        notify "INFO" "ianseo_tweaks" "updating database host in ${INDEX_PHP}..."
+        # shellcheck disable=SC2016
+        if ! INDEX_PHP="$INDEX_PHP" DB_HOST="$DB_HOST" php -r '
+            $file = getenv("INDEX_PHP");
+            $host = var_export(getenv("DB_HOST"), true);
+            $content = file_get_contents($file);
+            if ($content === false) { exit(1); }
+            $needle = "W_HOST=" . chr(39) . "localhost" . chr(39);
+            $updated = str_replace($needle, "W_HOST=" . $host, $content);
+            if (file_put_contents($file, $updated) === false) { exit(1); }
+        '; then
+            notify "ERROR" "ianseo_tweaks" "could not set the database host in index.php"
+            exit 1
+        fi
+        notify "OK" "ianseo_tweaks" "index.php updated"
     fi
-    if ! sed -i "s/W_HOST='localhost'/W_HOST='${DB_HOST}'/" "$INDEX_PHP"; then
-        notify "ERROR" "ianseo_tweaks" "could not set the database host in index.php"
-        exit 1
-    fi
-    notify "OK" "ianseo_tweaks" "index.php updated"
 
     local update_db_file="$INSTALL_DIR/Common/UpdateDb.inc.php"
     if [ -f "$update_db_file" ]; then
         local md5
         md5=$(md5sum "$update_db_file" | awk '{ print $1 }')
         if [ "$md5" = "9b97ce0acf64cdd6df6dadfd5e72bead" ]; then
-            notify "INFO" "ianseo_tweaks" "applying patch to UpdateDb.inc.php..."
+            notify "INFO" "ianseo_tweaks" "applying legacy patch to UpdateDb.inc.php..."
+            # shellcheck disable=SC2016
             if ! sed -i 's/if($u=safe_fetch($q))/if($u=safe_fetch($t))/' "$update_db_file"; then
                 notify "ERROR" "ianseo_tweaks" "failed to apply the UpdateDb.inc.php patch"
                 exit 1
@@ -143,10 +229,15 @@ ianseo_tweaks()
 }
 
 # ------------------------------------------------------------
-#  set_permissions
+#  set_permissions — only runs after extraction or module install
 # ------------------------------------------------------------
 set_permissions()
 {
+    if [ "$NEEDS_PERMISSIONS" -ne 1 ]; then
+        notify "INFO" "set_permissions" "no new files installed, skipping recursive permission update"
+        return 0
+    fi
+
     notify "INFO" "set_permissions" "adjusting ownership and permissions..."
     if ! chown -R www-data:www-data "$INSTALL_DIR"; then
         notify "ERROR" "set_permissions" "chown failed on ${INSTALL_DIR}"
@@ -167,8 +258,9 @@ update_ianseo()
     notify "INFO" "update_ianseo" "checking Ianseo database..."
 
     local db_ready=0 i
-    for i in $(seq 1 30); do
-        if mysqladmin ping -h "${DB_HOST}" -u "${MYSQL_USER}" -p"${MYSQL_PASSWORD}" --skip-ssl > /dev/null 2>&1; then
+    for i in {1..30}; do
+        if MYSQL_PWD="${MYSQL_PASSWORD}" mysqladmin ping -h "${DB_HOST}" -u "${MYSQL_USER}" \
+            ${MYSQL_SSL_ARGS[@]+"${MYSQL_SSL_ARGS[@]}"} > /dev/null 2>&1; then
             db_ready=1
             break
         fi
@@ -180,17 +272,22 @@ update_ianseo()
         exit 1
     fi
 
-    local table_exists
-    table_exists=$(mysql -h "${DB_HOST}" -u "${MYSQL_USER}" -p"${MYSQL_PASSWORD}" --skip-ssl \
-        "${MYSQL_DATABASE}" -N -e "SHOW TABLES LIKE 'Parameters';" 2>/dev/null | wc -l) || table_exists=0
+    local tables_out
+    if ! tables_out=$(MYSQL_PWD="${MYSQL_PASSWORD}" mysql -h "${DB_HOST}" -u "${MYSQL_USER}" \
+        ${MYSQL_SSL_ARGS[@]+"${MYSQL_SSL_ARGS[@]}"} \
+        "${MYSQL_DATABASE}" -N -e "SHOW TABLES LIKE 'Parameters';" 2>&1); then
+        notify "ERROR" "update_ianseo" "failed to query database ${MYSQL_DATABASE}: ${tables_out}"
+        exit 1
+    fi
 
-    if [ "${table_exists:-0}" -eq 0 ]; then
+    if [ -z "$tables_out" ]; then
         notify "INFO" "update_ianseo" "database is empty, importing initial SQL schema..."
         if [ ! -f "$INSTALL_DIR/Install/install.sql" ]; then
             notify "ERROR" "update_ianseo" "install.sql not found in $INSTALL_DIR/Install/"
             exit 1
         fi
-        if ! mysql -h "${DB_HOST}" -u "${MYSQL_USER}" -p"${MYSQL_PASSWORD}" --skip-ssl "${MYSQL_DATABASE}" \
+        if ! MYSQL_PWD="${MYSQL_PASSWORD}" mysql -h "${DB_HOST}" -u "${MYSQL_USER}" \
+            ${MYSQL_SSL_ARGS[@]+"${MYSQL_SSL_ARGS[@]}"} "${MYSQL_DATABASE}" \
             < "$INSTALL_DIR/Install/install.sql"; then
             notify "ERROR" "update_ianseo" "failed to import install.sql into the database"
             exit 1
@@ -203,24 +300,32 @@ update_ianseo()
 
 # ------------------------------------------------------------
 #  generate_config — root config.php + Common/config.inc.php
+#    Values are safely escaped via PHP var_export().
 # ------------------------------------------------------------
 generate_config()
 {
     local root_config="$INSTALL_DIR/config.php"
+    local php_doc_path php_db_name php_db_host php_db_user php_db_pass
+    php_doc_path="$(php_quote "${INSTALL_DIR}/")"
+    php_db_name="$(php_quote "${MYSQL_DATABASE}")"
+    php_db_host="$(php_quote "${DB_HOST}")"
+    php_db_user="$(php_quote "${MYSQL_USER}")"
+    php_db_pass="$(php_quote "${MYSQL_PASSWORD}")"
+
     if [ ! -f "$root_config" ]; then
         notify "INFO" "generate_config" "creating root configuration file config.php..."
         if ! cat << EOF > "$root_config"
 <?php
 \$CFG = new stdClass();
-\$CFG->DOCUMENT_PATH = '$INSTALL_DIR/';
+\$CFG->DOCUMENT_PATH = ${php_doc_path};
 \$CFG->ROOT_DIR = '/ianseo/';
-\$CFG->DB_NAME = '${MYSQL_DATABASE}';
-\$CFG->W_HOST = '${DB_HOST}';
-\$CFG->W_USER = '${MYSQL_USER}';
-\$CFG->W_PASS = '${MYSQL_PASSWORD}';
-\$CFG->R_HOST = '${DB_HOST}';
-\$CFG->R_USER = '${MYSQL_USER}';
-\$CFG->R_PASS = '${MYSQL_PASSWORD}';
+\$CFG->DB_NAME = ${php_db_name};
+\$CFG->W_HOST = ${php_db_host};
+\$CFG->W_USER = ${php_db_user};
+\$CFG->W_PASS = ${php_db_pass};
+\$CFG->R_HOST = ${php_db_host};
+\$CFG->R_USER = ${php_db_user};
+\$CFG->R_PASS = ${php_db_pass};
 \$CFG->TRACE_QUERIES = false;
 ?>
 EOF
@@ -228,8 +333,8 @@ EOF
             notify "ERROR" "generate_config" "failed to write ${root_config}"
             exit 1
         fi
-        if ! chown www-data:www-data "$root_config"; then
-            notify "ERROR" "generate_config" "chown failed on ${root_config}"
+        if ! chown www-data:www-data "$root_config" || ! chmod 0640 "$root_config"; then
+            notify "ERROR" "generate_config" "failed to set permissions on ${root_config}"
             exit 1
         fi
     fi
@@ -243,34 +348,34 @@ EOF
         if ! cat << EOF > "$CONFIG_FILE"
 <?php
 // settings for the READ server
-\$CFG->R_HOST = '${DB_HOST}';
-\$CFG->R_USER = '${MYSQL_USER}';
-\$CFG->R_PASS = '${MYSQL_PASSWORD}';
+\$CFG->R_HOST = ${php_db_host};
+\$CFG->R_USER = ${php_db_user};
+\$CFG->R_PASS = ${php_db_pass};
 
 // settings for the WRITE Server
-\$CFG->W_HOST = '${DB_HOST}';
-\$CFG->W_USER = '${MYSQL_USER}';
-\$CFG->W_PASS = '${MYSQL_PASSWORD}';
+\$CFG->W_HOST = ${php_db_host};
+\$CFG->W_USER = ${php_db_user};
+\$CFG->W_PASS = ${php_db_pass};
 
 /* DB Name */
-\$CFG->DB_NAME = '${MYSQL_DATABASE}';
+\$CFG->DB_NAME = ${php_db_name};
 
 // set the root directory
 \$CFG->ROOT_DIR = '/ianseo/';
-\$CFG->DOCUMENT_PATH = '$INSTALL_DIR/';
+\$CFG->DOCUMENT_PATH = ${php_doc_path};
 ?>
 EOF
         then
             notify "ERROR" "generate_config" "failed to write ${CONFIG_FILE}"
             exit 1
         fi
-        if ! chown www-data:www-data "$CONFIG_FILE"; then
-            notify "ERROR" "generate_config" "chown failed on ${CONFIG_FILE}"
+        if ! chown www-data:www-data "$CONFIG_FILE" || ! chmod 0640 "$CONFIG_FILE"; then
+            notify "ERROR" "generate_config" "failed to set permissions on ${CONFIG_FILE}"
             exit 1
         fi
     fi
 
-    notify "OK" "generate_config" "configuration files created"
+    notify "OK" "generate_config" "configuration files ready"
 }
 
 # ------------------------------------------------------------
@@ -278,26 +383,15 @@ EOF
 # ------------------------------------------------------------
 showProcess()
 {
-    local resp error status finished msg poll=0
+    local status finished msg poll=0
 
     while true; do
-        resp=$(curl -sf -X POST "$IANSEO_URL" -d "act=getInfo" 2>&1) || {
-            notify "ERROR" "showProcess (getInfo)" "curl failed at poll ${poll}: ${resp:-no output}"
-            return 1
-        }
-
-        error=$(echo "$resp" | jq -r '.error // 1' 2>/dev/null) || error=""
-        if [ -z "$error" ]; then
-            notify "ERROR" "showProcess (getInfo)" "invalid JSON at poll ${poll}: ${resp:0:200}"
-            return 1
-        fi
-        if [ "$error" != "0" ]; then
-            notify "ERROR" "showProcess (getInfo)" "$(echo "$resp" | jq -r '.msg // "no message provided"')"
+        if ! ianseo_api_call "showProcess (getInfo poll ${poll})" -d "act=getInfo"; then
             return 1
         fi
 
-        status=$(echo "$resp" | jq -r '.status // ""' | sed -e 's/<[^>]*>//g' | tail -n 1)
-        finished=$(echo "$resp" | jq -r '.finished // 0')
+        status=$(printf '%s' "$API_RESP" | jq -r '.status // ""' | sed -e 's/<[^>]*>//g' | tail -n 1)
+        finished=$(printf '%s' "$API_RESP" | jq -r '.finished // 0')
 
         poll=$((poll + 1))
         if [ "$poll" -gt 900 ]; then
@@ -306,9 +400,9 @@ showProcess()
         fi
 
         if [ "$finished" != "0" ]; then
-            msg=$(echo "$resp" | jq -r '.msg // ""')
+            msg=$(printf '%s' "$API_RESP" | jq -r '.msg // ""')
             if [ -n "$msg" ]; then
-                notify "ERROR" "showProcess (final)" "$(echo "$msg" | sed -e 's/<[^>]*>//g')"
+                notify "ERROR" "showProcess (final)" "$(printf '%s' "$msg" | sed -e 's/<[^>]*>//g')"
                 return 1
             fi
             notify "OK" "showProcess" "progress: ${status}"
@@ -321,12 +415,12 @@ showProcess()
 }
 
 # ------------------------------------------------------------
-#  doUpdate — getFile → doUpdate → poll progress
+#  doUpdate — getFile -> doUpdate -> poll progress
 # ------------------------------------------------------------
 doUpdate()
 {
     local force="${1:-0}"
-    local resp error msg
+    local update_err
 
     notify "INFO" "doUpdate" "starting Ianseo update..."
 
@@ -334,25 +428,17 @@ doUpdate()
     command -v jq   > /dev/null 2>&1 || { notify "ERROR" "doUpdate" "jq is not installed"; return 1; }
 
     # 1. Prepare the update (creates updating.json)
-    resp=$(curl -sf -X POST "$IANSEO_URL" -d "act=getFile&force=${force}" 2>&1) || {
-        notify "ERROR" "doUpdate (getFile)" "${resp:-no output}"
-        return 1
-    }
-    error=$(echo "$resp" | jq -r '.error // 1' 2>/dev/null) || error=""
-    if [ -z "$error" ]; then
-        notify "ERROR" "doUpdate (getFile)" "invalid JSON: ${resp:0:200}"
-        return 1
-    fi
-    if [ "$error" != "0" ]; then
-        msg=$(echo "$resp" | jq -r '.msg // "no message provided"')
-        notify "ERROR" "doUpdate (getFile)" "${msg}"
+    if ! ianseo_api_call "doUpdate (getFile)" -d "act=getFile" --data-urlencode "force=${force}"; then
         return 1
     fi
 
     # 2. Launch the official updater (may take minutes — rely on the poll below)
-    curl -s -X POST "$IANSEO_URL" \
-        -d "act=doUpdate&user=${IANSEO_UPDATE_USER}&pwd=${IANSEO_UPDATE_PASS}" \
-        > /dev/null 2>&1 || true
+    if ! update_err=$(curl -fsS --connect-timeout 10 --max-time 300 -X POST "$IANSEO_URL" \
+        -d "act=doUpdate" \
+        --data-urlencode "user=${IANSEO_UPDATE_USER}" \
+        --data-urlencode "pwd=${IANSEO_UPDATE_PASS}" 2>&1 > /dev/null); then
+        notify "WARN" "doUpdate (trigger)" "updater request returned error (continuing to poll): ${update_err:-no output}"
+    fi
 
     # 3. Follow progress
     if ! showProcess; then
@@ -366,9 +452,10 @@ doUpdate()
 
 # ------------------------------------------------------------
 #  install_modules — install Steph-Krs/IanseoModules (Custom)
-#    - skipped if IANSEO_MODULES=none
-#    - skipped if already installed (_shared exists), so that
-#      updates made from the module admin page are not overwritten
+#    - skipped if IANSEO_MODULES=none (default)
+#    - skipped if already installed (_shared exists)
+#    - downloads from pinned commit SHA, verifies SHA-256,
+#      and executes as www-data (non-root)
 #    - non-fatal: a failure here must not block the container
 # ------------------------------------------------------------
 install_modules()
@@ -383,23 +470,35 @@ install_modules()
         return 0
     fi
 
-    command -v curl > /dev/null 2>&1 || { notify "WARN" "install_modules" "curl is not installed"; return 0; }
-    command -v tar  > /dev/null 2>&1 || { notify "WARN" "install_modules" "tar is not installed"; return 0; }
+    command -v curl      > /dev/null 2>&1 || { notify "WARN" "install_modules" "curl is not installed"; return 0; }
+    command -v tar       > /dev/null 2>&1 || { notify "WARN" "install_modules" "tar is not installed"; return 0; }
+    command -v sha256sum > /dev/null 2>&1 || { notify "WARN" "install_modules" "sha256sum is not installed"; return 0; }
 
     notify "INFO" "install_modules" "installing modules '${IANSEO_MODULES}' into ${CUSTOM_DIR}..."
-    if ! mkdir -p "$CUSTOM_DIR"; then
-        notify "WARN" "install_modules" "cannot create ${CUSTOM_DIR}"
+    if ! mkdir -p "$CUSTOM_DIR" || ! chown www-data:www-data "$CUSTOM_DIR"; then
+        notify "WARN" "install_modules" "cannot prepare ${CUSTOM_DIR}"
         return 0
     fi
 
     local installer="/tmp/ianseo_modules_install.sh"
-    if ! curl -fsSL "$MODULES_INSTALL_URL" -o "$installer" || [ ! -s "$installer" ]; then
+    if ! curl -fsSL --connect-timeout 15 --max-time 60 "$MODULES_INSTALL_URL" -o "$installer" || [ ! -s "$installer" ]; then
         notify "WARN" "install_modules" "could not download the modules installer"
         rm -f "$installer"
         return 0
     fi
 
-    if ! IANSEO_LANG="$IANSEO_MODULES_LANG" bash "$installer" "$IANSEO_MODULES" "$CUSTOM_DIR" < /dev/null; then
+    if [ -n "$MODULES_INSTALL_SHA256" ]; then
+        if ! printf '%s  %s\n' "$MODULES_INSTALL_SHA256" "$installer" | sha256sum -c - > /dev/null 2>&1; then
+            notify "WARN" "install_modules" "SHA-256 checksum mismatch for modules installer — aborting module install"
+            rm -f "$installer"
+            return 0
+        fi
+    fi
+
+    chmod 0644 "$installer"
+    # shellcheck disable=SC2016
+    if ! su -s /bin/bash www-data -c 'IANSEO_LANG="$1" bash "$2" "$3" "$4" < /dev/null' _ \
+        "$IANSEO_MODULES_LANG" "$installer" "$IANSEO_MODULES" "$CUSTOM_DIR"; then
         notify "WARN" "install_modules" "module installation failed — continuing without modules"
         rm -f "$installer"
         return 0
@@ -410,6 +509,8 @@ install_modules()
         notify "WARN" "install_modules" "installer finished but ${CUSTOM_DIR}/_shared is missing"
         return 0
     fi
+
+    NEEDS_PERMISSIONS=1
     notify "OK" "install_modules" "modules installed"
 }
 
@@ -427,21 +528,6 @@ set_permissions
 update_ianseo
 generate_config
 
-# Enable Apache configuration
-a2enconf ianseo > /dev/null 2>&1 || true
-
-# Debug phpinfo (only if provided in /tmp)
-if [ -f /tmp/phpinfo.php ]; then
-    notify "INFO" "main (phpinfo)" "enabling phpinfo.php debug file..."
-    if ! cp /tmp/phpinfo.php /var/www/html/phpinfo.php; then
-        notify "WARN" "main (phpinfo)" "failed to copy /tmp/phpinfo.php"
-    elif ! chown www-data:www-data /var/www/html/phpinfo.php; then
-        notify "WARN" "main (phpinfo)" "chown failed on /var/www/html/phpinfo.php"
-    else
-        notify "OK" "main (phpinfo)" "phpinfo.php enabled"
-    fi
-fi
-
 notify "OK" "main" "web_prep script completed"
 notify "INFO" "main" "starting application..."
 
@@ -450,10 +536,8 @@ apache2-foreground &
 APACHE_PID=$!
 
 # Wait until the web server answers (max ~30s)
-# NOTE: probe /ianseo/ — the DocumentRoot itself has no index file
-# and answers 403, which would make curl -sf fail forever.
 i=0
-until curl -sf -o /dev/null "http://localhost/ianseo/"; do
+until curl -fsS --connect-timeout 2 --max-time 5 -o /dev/null "http://localhost/ianseo/"; do
     i=$((i + 1))
     if [ "$i" -ge 30 ]; then
         notify "ERROR" "main (startup)" "web server did not come up after 30s"
@@ -465,7 +549,7 @@ done
 notify "OK" "main (startup)" "web server is up"
 
 # Run the update; do NOT kill the container if it fails
-if ! doUpdate "${IANSEO_UPDATE_FORCE:-0}"; then
+if ! doUpdate "$IANSEO_UPDATE_FORCE"; then
     notify "WARN" "main (update)" "Ianseo update failed — container continues anyway"
 fi
 
