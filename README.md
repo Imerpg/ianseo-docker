@@ -5,7 +5,7 @@
 <h1 align="center">Ianseo Docker</h1>
 
 <p align="center">
-  Déploiement conteneurisé et automatisé d'<a href="https://ianseo.net">Ianseo</a> (gestion de compétitions de tir à l'arc) avec PHP 8.3, Apache et MySQL 8.4.
+  Déploiement conteneurisé et automatisé d'<a href="https://ianseo.net">Ianseo</a> (gestion de compétitions de tir à l'arc) avec PHP 8.3, Apache et MySQL 9.7.
 </p>
 
 <p align="center">
