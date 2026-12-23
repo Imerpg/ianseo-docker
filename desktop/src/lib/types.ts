@@ -1,0 +1,169 @@
+export type ErrorKind =
+  | "dockerMissing"
+  | "dockerStopped"
+  | "composeV2Missing"
+  | "linuxDockerPermission"
+  | "portInUse"
+  | "portPermissionDenied"
+  | "buildFailed"
+  | "networkOffline"
+  | "diskFull"
+  | "mysqlAccessDenied"
+  | "containerUnhealthy"
+  | "backupVersionConflict"
+  | "operationInProgress"
+  | "validation"
+  | "workspace"
+  | "unknown";
+
+export type RemediationKind =
+  | "installDocker"
+  | "startDockerDesktop"
+  | "installComposeV2"
+  | "fixLinuxDockerGroup"
+  | "switchPort"
+  | "retry"
+  | "enableOfflineMode"
+  | "openLogs"
+  | "restoreEnvBackup"
+  | "none";
+
+export interface AppError {
+  kind: ErrorKind;
+  title: string;
+  message: string;
+  suggestion: string | null;
+  remediation: RemediationKind;
+  suggestedPort: number | null;
+  technicalDetails: string | null;
+}
+
+export interface EnvSettings {
+  ianseoVersion: string;
+  webPort: number;
+  webBindAddress: string;
+  mysqlDatabase: string;
+  mysqlUser: string;
+  mysqlPassword: string;
+  mysqlRootPassword: string;
+  ianseoAutoUpdate: boolean;
+  ianseoModules: string;
+  ianseoModulesLang: string;
+  ianseoBackupEnabled: boolean;
+  ianseoBackupDir: string;
+  ianseoBackupInterval: number;
+  ianseoBackupKeep: number;
+  ianseoAutoImport: boolean;
+  ianseoImportOverwrite: boolean;
+}
+
+export interface SecurityWarnings {
+  usesDefaultMysqlPassword: boolean;
+  usesDefaultRootPassword: boolean;
+  exposedOnLan: boolean;
+  highRisk: boolean;
+}
+
+export interface DockerDiagnostics {
+  dockerFound: boolean;
+  dockerPath: string | null;
+  daemonRunning: boolean;
+  dockerVersion: string | null;
+  composeV2Available: boolean;
+  composeVersion: string | null;
+  os: "windows" | "macos" | "linux";
+  canLaunchDesktop: boolean;
+  error: AppError | null;
+}
+
+export interface ServiceStatus {
+  service: string;
+  containerName: string;
+  state: string;
+  health: string;
+  statusText: string;
+}
+
+export interface ProgressEvent {
+  operation: string;
+  stepIndex: number;
+  totalSteps: number;
+  percent: number;
+  label: string;
+  detailLine: string | null;
+}
+
+export interface WorkspaceInspection {
+  path: string;
+  exists: boolean;
+  isValidStack: boolean;
+  hasEnv: boolean;
+  isGitRepo: boolean;
+  composeProjectName: string;
+  backupCompetitionCount: number;
+  stackUpdateAvailable: boolean;
+}
+
+export interface PortCheckResult {
+  port: number;
+  available: boolean;
+  permissionDenied: boolean;
+  suggestedPort: number;
+}
+
+export interface LanAddress {
+  interfaceName: string;
+  ip: string;
+  url: string;
+}
+
+export type StackLifecycleState =
+  | "unconfigured"
+  | "dockerUnavailable"
+  | "stopped"
+  | "building"
+  | "starting"
+  | "updating"
+  | "healthy"
+  | "degraded"
+  | "error";
+
+export interface ActiveOperation {
+  kind: string;
+  label: string;
+}
+
+export interface DashboardSnapshot {
+  lifecycle: StackLifecycleState;
+  activeOperation: ActiveOperation | null;
+  workspace: WorkspaceInspection | null;
+  settings: EnvSettings;
+  securityWarnings: SecurityWarnings;
+  docker: DockerDiagnostics;
+  services: ServiceStatus[];
+  hasExistingDbVolume: boolean;
+  localUrl: string;
+  lanAddresses: LanAddress[];
+  lastError: AppError | null;
+}
+
+export interface GeneratedPasswords {
+  mysqlPassword: string;
+  mysqlRootPassword: string;
+}
+
+export function normalizeAppError(err: unknown): AppError {
+  if (err && typeof err === "object" && "title" in err && "message" in err) {
+    return err as AppError;
+  }
+  const msg = typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
+  return {
+    kind: "unknown",
+    title: "Une erreur est survenue",
+    message: msg,
+    suggestion: null,
+    remediation: "retry",
+    suggestedPort: null,
+    technicalDetails: msg,
+  };
+}
