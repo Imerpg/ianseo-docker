@@ -9,6 +9,7 @@
     rebuildServerStack,
     reinstallIanseoVersion,
     rollbackServerStack,
+    setAutoUpdateEnabled,
     toggleOfflineMode,
     updateIanseoNow,
   } from "../lib/api";
@@ -35,6 +36,7 @@
   let freezeTargetVersion = $state(true);
   let appUpdate = $state<AppUpdateInfo | null>(null);
   let checkingAppUpdate = $state(false);
+  let savingAutoUpdatePref = $state(false);
   let stackBackups = $state<StackBackupEntry[]>([]);
 
   let busy = $state(false);
@@ -52,6 +54,19 @@
       stackBackups = await getStackBackups();
     } catch {
       stackBackups = [];
+    }
+  }
+
+  async function handleToggleAutoUpdateApp() {
+    savingAutoUpdatePref = true;
+    error = null;
+    try {
+      const next = await setAutoUpdateEnabled(!snapshot.autoUpdateApp);
+      onUpdated(next);
+    } catch (e) {
+      error = normalizeAppError(e);
+    } finally {
+      savingAutoUpdatePref = false;
     }
   }
 
@@ -342,6 +357,21 @@
     conteneurs en cours.
   </p>
 
+  <div class="field" style="margin-bottom: 12px;">
+    <label class="checkbox-row">
+      <input
+        type="checkbox"
+        checked={snapshot.autoUpdateApp}
+        disabled={savingAutoUpdatePref || isBusy}
+        onchange={handleToggleAutoUpdateApp}
+      />
+      <span>
+        Télécharger et installer automatiquement les mises à jour de l’application au démarrage
+        (hors mode compétition figée)
+      </span>
+    </label>
+  </div>
+
   <div class="actions-row" style="margin-bottom: 12px;">
     <button
       type="button"
@@ -352,14 +382,16 @@
       {checkingAppUpdate ? "Vérification…" : "Vérifier les mises à jour de l’application"}
     </button>
 
-    {#if appUpdate?.status === "available" && appUpdate.availableVersion}
+    {#if (appUpdate?.status === "available" || appUpdate?.status === "ready") && appUpdate.availableVersion}
       <button
         type="button"
         class="btn btn-primary"
         disabled={isBusy}
         onclick={handleInstallAppUpdate}
       >
-        Installer la version {appUpdate.availableVersion}
+        {appUpdate.status === "ready"
+          ? `Redémarrer pour installer v${appUpdate.availableVersion}`
+          : `Installer la version ${appUpdate.availableVersion}`}
       </button>
     {/if}
 
@@ -377,7 +409,10 @@
 
   {#if appUpdate}
     <p class="field__hint">
-      {#if appUpdate.status === "available"}
+      {#if appUpdate.status === "ready"}
+        ✓ Version <strong>{appUpdate.availableVersion}</strong> déjà téléchargée et vérifiée — prête
+        à être appliquée sans couper Ianseo.
+      {:else if appUpdate.status === "available"}
         Nouvelle version disponible : <strong>{appUpdate.availableVersion}</strong> (actuelle :
         {appUpdate.currentVersion}).
       {:else if appUpdate.status === "upToDate"}

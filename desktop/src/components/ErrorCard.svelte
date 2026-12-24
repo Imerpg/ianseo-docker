@@ -25,6 +25,45 @@
   }: Props = $props();
 
   let copied = $state(false);
+  let copiedCmd = $state(false);
+  let copiedUrl = $state(false);
+  let openUrlError = $state<string | null>(null);
+
+  const DOCKER_DOWNLOAD_URL = "https://www.docker.com/products/docker-desktop/";
+  const LINUX_DOCKER_CMD = "sudo apt update && sudo apt install -y docker.io docker-compose-v2";
+
+  const hasLinuxAptHint = $derived(
+    Boolean(error.suggestion && error.suggestion.includes("sudo apt")),
+  );
+
+  async function openDownloadPage() {
+    openUrlError = null;
+    try {
+      await openExternalUrl(DOCKER_DOWNLOAD_URL);
+    } catch {
+      openUrlError = DOCKER_DOWNLOAD_URL;
+    }
+  }
+
+  async function copyLinuxCommand() {
+    try {
+      await navigator.clipboard.writeText(LINUX_DOCKER_CMD);
+      copiedCmd = true;
+      setTimeout(() => (copiedCmd = false), 2000);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts
+    }
+  }
+
+  async function copyDownloadUrl() {
+    try {
+      await navigator.clipboard.writeText(DOCKER_DOWNLOAD_URL);
+      copiedUrl = true;
+      setTimeout(() => (copiedUrl = false), 2000);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts
+    }
+  }
 
   async function copyDetails() {
     if (!error.technicalDetails) return;
@@ -58,10 +97,15 @@
       <button
         type="button"
         class="btn btn-primary"
-        onclick={() => openExternalUrl("https://www.docker.com/products/docker-desktop/")}
+        onclick={openDownloadPage}
       >
         Télécharger Docker Desktop
       </button>
+      {#if hasLinuxAptHint}
+        <button type="button" class="btn btn-secondary" onclick={copyLinuxCommand}>
+          {copiedCmd ? "Commande copiée ✓" : "Copier la commande Linux"}
+        </button>
+      {/if}
       {#if onRetry}
         <button type="button" class="btn btn-secondary" disabled={busy} onclick={onRetry}>
           Revérifier
@@ -106,6 +150,16 @@
       </button>
     {/if}
   </div>
+
+  {#if openUrlError}
+    <p class="error-card__suggestion">
+      Impossible d’ouvrir le navigateur automatiquement. Ouvrez cette adresse manuellement :
+      <code>{openUrlError}</code>
+      <button type="button" class="btn-link" onclick={copyDownloadUrl}>
+        {copiedUrl ? "Lien copié ✓" : "Copier le lien"}
+      </button>
+    </p>
+  {/if}
 
   {#if error.technicalDetails}
     <details class="tech-details">

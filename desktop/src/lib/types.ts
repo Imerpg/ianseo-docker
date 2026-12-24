@@ -172,6 +172,7 @@ export interface DashboardSnapshot {
   localUrl: string;
   lanAddresses: LanAddress[];
   lastError: AppError | null;
+  autoUpdateApp: boolean;
 }
 
 export interface GeneratedPasswords {
@@ -228,11 +229,17 @@ export interface ResetOutcome {
 }
 
 export interface AppUpdateInfo {
-  status: "available" | "upToDate" | "offline" | "unconfigured" | string;
+  status: "available" | "ready" | "upToDate" | "offline" | "unconfigured" | string;
   currentVersion: string;
   availableVersion: string | null;
   notes: string | null;
   releasesUrl: string;
+}
+
+export interface AppUpdateProgressEvent {
+  version: string;
+  percent: number;
+  stage: "downloading" | "ready" | "installing" | string;
 }
 
 export interface StackBackupEntry {

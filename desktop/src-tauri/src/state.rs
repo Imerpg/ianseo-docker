@@ -45,6 +45,7 @@ pub struct DashboardSnapshot {
     pub local_url: String,
     pub lan_addresses: Vec<LanAddress>,
     pub last_error: Option<AppError>,
+    pub auto_update_app: bool,
 }
 
 /// Derive the unified lifecycle state from Docker health, active operations, and Compose services.
@@ -114,6 +115,14 @@ pub fn compute_lifecycle_state(
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub struct PendingAppUpdate {
+    pub version: String,
+    pub notes: Option<String>,
+    pub update: tauri_plugin_updater::Update,
+    pub bytes: Vec<u8>,
+}
+
 pub struct AppRuntimeState {
     pub preferences: RwLock<AppPreferences>,
     pub embedded_stack_dir: PathBuf,
@@ -123,6 +132,8 @@ pub struct AppRuntimeState {
     pub operation_lock: Arc<Mutex<()>>,
     pub log_buffer: Arc<RwLock<LogBuffer>>,
     pub log_stream: LogStreamManager,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub pending_app_update: Mutex<Option<PendingAppUpdate>>,
 }
 
 impl AppRuntimeState {
@@ -135,6 +146,8 @@ impl AppRuntimeState {
             operation_lock: Arc::new(Mutex::new(())),
             log_buffer: Arc::new(RwLock::new(LogBuffer::default())),
             log_stream: LogStreamManager::default(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            pending_app_update: Mutex::new(None),
         }
     }
 
