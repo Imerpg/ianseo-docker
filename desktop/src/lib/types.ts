@@ -100,7 +100,14 @@ export interface DockerDiagnostics {
   composeVersion: string | null;
   os: "windows" | "macos" | "linux";
   canLaunchDesktop: boolean;
+  canAutoInstall: boolean;
   error: AppError | null;
+}
+
+export interface DockerInstallOutcome {
+  diagnostics: DockerDiagnostics;
+  rebootRecommended: boolean;
+  message: string;
 }
 
 export interface ServiceStatus {

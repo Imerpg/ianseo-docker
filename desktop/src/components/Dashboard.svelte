@@ -3,6 +3,8 @@
   import QRCode from "qrcode";
   import {
     applyPortFix,
+    fixDockerLinuxPermissions,
+    installDockerAutomatically,
     launchDockerDesktop,
     onStackProgress,
     openExternalUrl,
@@ -35,6 +37,7 @@
 
   let localBusy = $state(false);
   let actionError = $state<AppError | null>(null);
+  let dockerNote = $state<string | null>(null);
   let progress = $state<ProgressEvent | null>(null);
   let detailLines = $state<string[]>([]);
   let selectedLanIndex = $state(0);
@@ -156,6 +159,46 @@
     }
   }
 
+  async function handleAutoInstallDocker(approved: boolean) {
+    localBusy = true;
+    actionError = null;
+    dockerNote = null;
+    progress = {
+      operation: "docker-install",
+      stepIndex: 1,
+      totalSteps: 4,
+      percent: 5,
+      label: "Préparation de l’installation de Docker…",
+      detailLine: null,
+    };
+    try {
+      const outcome = await installDockerAutomatically(approved);
+      dockerNote = outcome.message;
+      await onRefresh();
+    } catch (e) {
+      actionError = normalizeAppError(e);
+      await onRefresh();
+    } finally {
+      localBusy = false;
+    }
+  }
+
+  async function handleFixLinuxPermissions(approved: boolean) {
+    localBusy = true;
+    actionError = null;
+    dockerNote = null;
+    try {
+      const outcome = await fixDockerLinuxPermissions(approved);
+      dockerNote = outcome.message;
+      await onRefresh();
+    } catch (e) {
+      actionError = normalizeAppError(e);
+      await onRefresh();
+    } finally {
+      localBusy = false;
+    }
+  }
+
   async function copyLanUrl(url: string) {
     try {
       await navigator.clipboard.writeText(url);
@@ -190,14 +233,24 @@
   </div>
 {/if}
 
+{#if dockerNote}
+  <div class="alert-info" style="margin-bottom: 16px;">
+    {dockerNote}
+  </div>
+{/if}
+
 {#if displayedError}
   <div style="margin-bottom: 16px;">
     <ErrorCard
       error={displayedError}
       canLaunchDocker={snapshot.docker.canLaunchDesktop}
+      canAutoInstallDocker={snapshot.docker.canAutoInstall}
+      os={snapshot.docker.os}
       busy={isBusy}
       onRetry={() => (dockerUnavailable ? onRefresh() : runAction(startStack))}
       onLaunchDocker={handleLaunchDocker}
+      onInstallDocker={handleAutoInstallDocker}
+      onFixLinuxPermissions={handleFixLinuxPermissions}
       onSwitchPort={(port) => runAction(() => applyPortFix(port))}
       onRestoreBackup={() => runAction(restoreEnvBackup)}
       onOpenLogs={onOpenLogs}
