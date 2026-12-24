@@ -19,7 +19,16 @@ pub struct DockerDiagnostics {
     pub compose_version: Option<String>,
     pub os: String,
     pub can_launch_desktop: bool,
+    pub can_auto_install: bool,
     pub error: Option<AppError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerInstallOutcome {
+    pub diagnostics: DockerDiagnostics,
+    pub reboot_recommended: bool,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -147,6 +156,55 @@ fn standard_docker_candidates() -> Vec<PathBuf> {
     list
 }
 
+#[cfg(target_os = "linux")]
+fn linux_binary_exists(name: &str) -> bool {
+    [
+        format!("/usr/bin/{name}"),
+        format!("/bin/{name}"),
+        format!("/usr/sbin/{name}"),
+        format!("/sbin/{name}"),
+    ]
+    .iter()
+    .any(|p| Path::new(p).is_file())
+}
+
+#[cfg(target_os = "linux")]
+fn is_wsl_linux() -> bool {
+    env::var_os("WSL_DISTRO_NAME").is_some()
+        || std::fs::read_to_string("/proc/version")
+            .map(|v| v.to_ascii_lowercase().contains("microsoft"))
+            .unwrap_or(false)
+}
+
+pub fn is_valid_posix_username(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 32 {
+        return false;
+    }
+    let first = bytes[0];
+    if !(first.is_ascii_lowercase() || first == b'_') {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+fn can_auto_install_docker() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        !is_wsl_linux() && linux_binary_exists("pkexec") && linux_binary_exists("apt-get")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        false
+    }
+}
+
 fn can_launch_docker_desktop() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -166,11 +224,11 @@ fn can_launch_docker_desktop() -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        false
+        !is_wsl_linux() && linux_binary_exists("pkexec") && linux_binary_exists("systemctl")
     }
 }
 
-/// Attempt to start Docker Desktop on Windows or macOS without opening a terminal.
+/// Attempt to start Docker Desktop (Windows/macOS) or the systemd Docker service (Linux via pkexec).
 pub async fn launch_docker_desktop() -> Result<(), AppError> {
     #[cfg(target_os = "macos")]
     {
@@ -209,6 +267,22 @@ pub async fn launch_docker_desktop() -> Result<(), AppError> {
     }
     #[cfg(target_os = "linux")]
     {
+        if !is_wsl_linux() && linux_binary_exists("pkexec") && linux_binary_exists("systemctl") {
+            let out = Command::new("pkexec")
+                .args(["systemctl", "enable", "--now", "docker"])
+                .output()
+                .await
+                .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
+            if out.status.success() {
+                return Ok(());
+            }
+            let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(AppError::docker_stopped(Some(if detail.is_empty() {
+                "Autorisation annulée ou échec du démarrage du service Docker.".to_string()
+            } else {
+                detail
+            })));
+        }
         Err(AppError::docker_stopped(Some(
             "Sur Linux, démarrez le service Docker avec : sudo systemctl enable --now docker"
                 .to_string(),
@@ -216,10 +290,356 @@ pub async fn launch_docker_desktop() -> Result<(), AppError> {
     }
 }
 
+#[cfg(target_os = "windows")]
+const WINDOWS_DOCKER_INSTALLER_URL: &str =
+    "https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe";
+
+/// Download, install, and start Docker with user-approved elevation (Windows UAC or Linux pkexec).
+pub async fn install_and_start_docker<F>(
+    custom_docker_path: Option<&str>,
+    mut on_progress: F,
+) -> Result<DockerInstallOutcome, AppError>
+where
+    F: FnMut(ProgressEvent),
+{
+    #[cfg(target_os = "windows")]
+    {
+        use tokio::io::AsyncWriteExt;
+
+        on_progress(ProgressEvent {
+            operation: "docker-install".to_string(),
+            step_index: 1,
+            total_steps: 4,
+            percent: 5,
+            label: "Connexion au serveur officiel Docker…".to_string(),
+            detail_line: None,
+        });
+
+        let client = reqwest::Client::builder()
+            .user_agent("IanseoDockerDesktop")
+            .build()
+            .map_err(|e| AppError::workspace(format!("Erreur réseau : {e}")))?;
+
+        let mut resp = client
+            .get(WINDOWS_DOCKER_INSTALLER_URL)
+            .send()
+            .await
+            .map_err(|e| {
+                AppError::workspace(format!(
+                    "Impossible de télécharger Docker Desktop depuis desktop.docker.com : {e}"
+                ))
+            })?;
+
+        if !resp.status().is_success() {
+            return Err(AppError::workspace(format!(
+                "Le serveur Docker a répondu avec le code HTTP {}.",
+                resp.status()
+            )));
+        }
+
+        let total_bytes = resp.content_length();
+        let installer_path = env::temp_dir().join("ianseo-docker-desktop-installer.exe");
+        let mut file = tokio::fs::File::create(&installer_path)
+            .await
+            .map_err(|e| {
+                AppError::workspace(format!("Impossible de créer le fichier temporaire : {e}"))
+            })?;
+
+        let mut downloaded: u64 = 0;
+        let mut last_pct: u8 = 5;
+        while let Some(chunk) = resp.chunk().await.map_err(|e| {
+            AppError::workspace(format!("Téléchargement de Docker Desktop interrompu : {e}"))
+        })? {
+            file.write_all(&chunk).await.map_err(|e| {
+                AppError::workspace(format!("Impossible d'écrire l'installeur Docker : {e}"))
+            })?;
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            let pct = total_bytes
+                .filter(|&t| t > 0)
+                .map(|t| 5 + ((downloaded as f64 / t as f64) * 50.0).min(50.0) as u8)
+                .unwrap_or(30);
+            if pct != last_pct {
+                last_pct = pct;
+                let mb = downloaded as f64 / (1024.0 * 1024.0);
+                on_progress(ProgressEvent {
+                    operation: "docker-install".to_string(),
+                    step_index: 1,
+                    total_steps: 4,
+                    percent: pct,
+                    label: format!("Téléchargement de Docker Desktop… ({mb:.0} Mo)"),
+                    detail_line: None,
+                });
+            }
+        }
+        file.flush().await.ok();
+        drop(file);
+
+        on_progress(ProgressEvent {
+            operation: "docker-install".to_string(),
+            step_index: 2,
+            total_steps: 4,
+            percent: 60,
+            label: "Installation de Docker Desktop (validez la fenêtre Windows si demandée)…"
+                .to_string(),
+            detail_line: None,
+        });
+
+        let mut install_cmd = Command::new(&installer_path);
+        configure_command(&mut install_cmd);
+        let install_out = install_cmd
+            .args(["install", "--accept-license"])
+            .output()
+            .await;
+
+        let _ = std::fs::remove_file(&installer_path);
+
+        let install_out = install_out.map_err(|e| {
+            AppError::workspace(format!("Impossible de lancer l'installeur Docker : {e}"))
+        })?;
+        if !install_out.status.success() {
+            let detail = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&install_out.stdout),
+                String::from_utf8_lossy(&install_out.stderr)
+            );
+            return Err(AppError::workspace(format!(
+                "L'installation de Docker Desktop a été annulée ou a échoué. {}",
+                detail.trim()
+            )));
+        }
+
+        on_progress(ProgressEvent {
+            operation: "docker-install".to_string(),
+            step_index: 3,
+            total_steps: 4,
+            percent: 80,
+            label: "Démarrage de Docker Desktop…".to_string(),
+            detail_line: None,
+        });
+
+        let _ = launch_docker_desktop().await;
+
+        for attempt in 0..22u8 {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let diag = check_docker(custom_docker_path).await;
+            if diag.docker_found && diag.daemon_running && diag.compose_v2_available {
+                on_progress(ProgressEvent {
+                    operation: "docker-install".to_string(),
+                    step_index: 4,
+                    total_steps: 4,
+                    percent: 100,
+                    label: "Docker Desktop est installé et prêt !".to_string(),
+                    detail_line: None,
+                });
+                return Ok(DockerInstallOutcome {
+                    diagnostics: diag,
+                    reboot_recommended: false,
+                    message: "Docker Desktop a été installé et démarré avec succès.".to_string(),
+                });
+            }
+            on_progress(ProgressEvent {
+                operation: "docker-install".to_string(),
+                step_index: 4,
+                total_steps: 4,
+                percent: (82 + (attempt / 2)).min(96),
+                label: "Attente du démarrage du moteur Docker Desktop…".to_string(),
+                detail_line: None,
+            });
+        }
+
+        let diag = check_docker(custom_docker_path).await;
+        Ok(DockerInstallOutcome {
+            diagnostics: diag,
+            reboot_recommended: true,
+            message: "Docker Desktop est installé ! Redémarrez votre ordinateur une fois (nécessaire sous Windows pour activer WSL 2 et vos droits Docker), puis relancez Ianseo Docker.".to_string(),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if is_wsl_linux() {
+            return Err(AppError::validation(
+                "Sous Windows Subsystem for Linux (WSL), installez Docker Desktop côté Windows et activez l'intégration WSL dans ses réglages.",
+            ));
+        }
+        if !linux_binary_exists("pkexec") || !linux_binary_exists("apt-get") {
+            return Err(AppError::validation(
+                "L'installation automatique en un clic nécessite Ubuntu ou Debian avec Polkit (pkexec). Installez Docker via le gestionnaire de paquets de votre distribution.",
+            ));
+        }
+
+        let username = env::var("USER")
+            .ok()
+            .filter(|u| is_valid_posix_username(u))
+            .ok_or_else(|| {
+                AppError::validation(
+                    "Impossible de déterminer un nom d'utilisateur Linux valide pour attribuer les droits Docker.",
+                )
+            })?;
+
+        on_progress(ProgressEvent {
+            operation: "docker-install".to_string(),
+            step_index: 1,
+            total_steps: 4,
+            percent: 15,
+            label: "Demande d'autorisation système (mot de passe administrateur)…".to_string(),
+            detail_line: None,
+        });
+
+        let install_script = r#"set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+if apt-cache show docker-compose-v2 >/dev/null 2>&1; then
+  apt-get install -y docker.io docker-compose-v2 acl
+else
+  apt-get install -y docker.io docker-compose-plugin acl
+fi
+systemctl enable --now docker
+usermod -aG docker "$1"
+if command -v setfacl >/dev/null 2>&1 && [ -S /var/run/docker.sock ]; then
+  setfacl -m "u:$1:rw" /var/run/docker.sock || true
+fi
+"#;
+
+        on_progress(ProgressEvent {
+            operation: "docker-install".to_string(),
+            step_index: 2,
+            total_steps: 4,
+            percent: 45,
+            label: "Installation de Docker Engine et Docker Compose v2…".to_string(),
+            detail_line: None,
+        });
+
+        let out = Command::new("pkexec")
+            .args(["sh", "-c", install_script, "_", &username])
+            .output()
+            .await
+            .map_err(|e| AppError::workspace(format!("Impossible de lancer pkexec : {e}")))?;
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let msg = if out.status.code() == Some(126) || out.status.code() == Some(127) {
+                "Installation annulée : l'autorisation administrateur a été refusée.".to_string()
+            } else if stderr.is_empty() {
+                "Échec de l'installation automatique de Docker sur Linux.".to_string()
+            } else {
+                format!("Échec de l'installation de Docker : {stderr}")
+            };
+            return Err(AppError::workspace(msg));
+        }
+
+        on_progress(ProgressEvent {
+            operation: "docker-install".to_string(),
+            step_index: 3,
+            total_steps: 4,
+            percent: 85,
+            label: "Vérification du démarrage de Docker…".to_string(),
+            detail_line: None,
+        });
+
+        for _ in 0..8 {
+            let diag = check_docker(custom_docker_path).await;
+            if diag.docker_found && diag.daemon_running && diag.compose_v2_available {
+                on_progress(ProgressEvent {
+                    operation: "docker-install".to_string(),
+                    step_index: 4,
+                    total_steps: 4,
+                    percent: 100,
+                    label: "Docker est installé et prêt !".to_string(),
+                    detail_line: None,
+                });
+                return Ok(DockerInstallOutcome {
+                    diagnostics: diag,
+                    reboot_recommended: false,
+                    message: "Docker Engine et Docker Compose v2 ont été installés et démarrés avec succès.".to_string(),
+                });
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+
+        let diag = check_docker(custom_docker_path).await;
+        Ok(DockerInstallOutcome {
+            diagnostics: diag,
+            reboot_recommended: true,
+            message: "Docker est installé ! Fermez puis rouvrez votre session Ubuntu/Debian pour activer définitivement les droits du groupe docker.".to_string(),
+        })
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (custom_docker_path, &mut on_progress);
+        Err(AppError::validation(
+            "L'installation automatique de Docker n'est pas encore disponible sur ce système. Téléchargez Docker Desktop depuis docker.com.",
+        ))
+    }
+}
+
+/// Grant Docker socket access and ensure the Docker service is running on Linux via pkexec.
+pub async fn fix_linux_docker_permissions(
+    custom_docker_path: Option<&str>,
+) -> Result<DockerInstallOutcome, AppError> {
+    #[cfg(target_os = "linux")]
+    {
+        if is_wsl_linux() || !linux_binary_exists("pkexec") {
+            return Err(AppError::validation(
+                "Exécutez dans un terminal : sudo usermod -aG docker $USER puis reconnectez votre session.",
+            ));
+        }
+        let username = env::var("USER")
+            .ok()
+            .filter(|u| is_valid_posix_username(u))
+            .ok_or_else(|| {
+                AppError::validation("Nom d'utilisateur Linux invalide.")
+            })?;
+
+        let script = r#"set -e
+systemctl enable --now docker
+usermod -aG docker "$1"
+if command -v setfacl >/dev/null 2>&1 && [ -S /var/run/docker.sock ]; then
+  setfacl -m "u:$1:rw" /var/run/docker.sock || true
+fi
+"#;
+        let out = Command::new("pkexec")
+            .args(["sh", "-c", script, "_", &username])
+            .output()
+            .await
+            .map_err(|e| AppError::workspace(format!("Impossible de lancer pkexec : {e}")))?;
+
+        if !out.status.success() {
+            return Err(AppError::workspace(
+                "Impossible d'appliquer les droits Docker (autorisation annulée ou échec système).",
+            ));
+        }
+
+        let diag = check_docker(custom_docker_path).await;
+        let ready = diag.docker_found && diag.daemon_running && diag.compose_v2_available;
+        Ok(DockerInstallOutcome {
+            diagnostics: diag,
+            reboot_recommended: !ready,
+            message: if ready {
+                "Les droits Docker ont été appliqués et le moteur est actif !".to_string()
+            } else {
+                "Votre compte a été ajouté au groupe docker. Fermez puis rouvrez votre session pour activer l'accès.".to_string()
+            },
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let diag = check_docker(custom_docker_path).await;
+        Ok(DockerInstallOutcome {
+            diagnostics: diag,
+            reboot_recommended: false,
+            message: "Cette opération concerne uniquement Linux.".to_string(),
+        })
+    }
+}
+
 /// Inspect Docker CLI, daemon availability, and Docker Compose v2 plugin status.
 pub async fn check_docker(custom_path: Option<&str>) -> DockerDiagnostics {
     let os = current_os_name().to_string();
     let can_launch = can_launch_docker_desktop();
+    let can_auto_install = can_auto_install_docker();
 
     let Some(docker_bin) = locate_docker_binary(custom_path) else {
         return DockerDiagnostics {
@@ -231,6 +651,7 @@ pub async fn check_docker(custom_path: Option<&str>) -> DockerDiagnostics {
             compose_version: None,
             os,
             can_launch_desktop: can_launch,
+            can_auto_install,
             error: Some(AppError::docker_missing()),
         };
     };
@@ -310,6 +731,7 @@ pub async fn check_docker(custom_path: Option<&str>) -> DockerDiagnostics {
         compose_version,
         os,
         can_launch_desktop: can_launch,
+        can_auto_install,
         error,
     }
 }
@@ -1303,5 +1725,15 @@ exit 0
             .await
             .unwrap();
         assert!(lock_res.lock_busy);
+    }
+
+    #[test]
+    fn posix_username_validation_rejects_shell_metacharacters() {
+        assert!(is_valid_posix_username("imer"));
+        assert!(is_valid_posix_username("club_tir-2026"));
+        assert!(!is_valid_posix_username(""));
+        assert!(!is_valid_posix_username("root; rm -rf /"));
+        assert!(!is_valid_posix_username("UserWithCaps"));
+        assert!(!is_valid_posix_username("../etc"));
     }
 }

@@ -198,6 +198,7 @@ mod tests {
             compose_version: Some("2.29".to_string()),
             os: "linux".to_string(),
             can_launch_desktop: false,
+            can_auto_install: true,
             error: None,
         }
     }

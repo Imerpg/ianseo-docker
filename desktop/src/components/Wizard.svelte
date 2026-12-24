@@ -5,9 +5,11 @@
     applyPortFix,
     checkDockerStatus,
     checkPortAvailability,
+    fixDockerLinuxPermissions,
     generatePasswords,
     getDefaultWorkspaceDir,
     inspectWorkspaceDir,
+    installDockerAutomatically,
     launchDockerDesktop,
     onStackProgress,
     openExternalUrl,
@@ -43,6 +45,9 @@
   let docker = $state<DockerDiagnostics | null>(null);
   let checkingDocker = $state(false);
   let waitingForDocker = $state(false);
+  let installingDocker = $state(false);
+  let dockerInstallNote = $state<string | null>(null);
+  let dockerRebootRecommended = $state(false);
 
   let settings = $state<EnvSettings>({
     ianseoVersion: "20250210",
@@ -152,6 +157,50 @@
       error = normalizeAppError(e);
     } finally {
       waitingForDocker = false;
+    }
+  }
+
+  async function handleAutoInstallDocker(approved: boolean) {
+    installingDocker = true;
+    error = null;
+    dockerInstallNote = null;
+    dockerRebootRecommended = false;
+    progress = {
+      operation: "docker-install",
+      stepIndex: 1,
+      totalSteps: 4,
+      percent: 5,
+      label: "Préparation de l’installation de Docker…",
+      detailLine: null,
+    };
+    try {
+      const outcome = await installDockerAutomatically(approved);
+      docker = outcome.diagnostics;
+      dockerInstallNote = outcome.message;
+      dockerRebootRecommended = outcome.rebootRecommended;
+    } catch (e) {
+      error = normalizeAppError(e);
+      await refreshDocker();
+    } finally {
+      installingDocker = false;
+    }
+  }
+
+  async function handleFixLinuxPermissions(approved: boolean) {
+    installingDocker = true;
+    error = null;
+    dockerInstallNote = null;
+    dockerRebootRecommended = false;
+    try {
+      const outcome = await fixDockerLinuxPermissions(approved);
+      docker = outcome.diagnostics;
+      dockerInstallNote = outcome.message;
+      dockerRebootRecommended = outcome.rebootRecommended;
+    } catch (e) {
+      error = normalizeAppError(e);
+      await refreshDocker();
+    } finally {
+      installingDocker = false;
     }
   }
 
@@ -451,31 +500,66 @@
         </div>
       </div>
 
+      {#if installingDocker && progress && progress.operation === "docker-install"}
+        <div class="card" style="margin-bottom: 14px; padding: 14px 16px;">
+          <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+            <strong>{progress.label}</strong>
+            <span class="mono">{progress.percent} %</span>
+          </div>
+          <div class="progress-bar">
+            <div class="progress-bar__fill" style="width: {progress.percent}%;"></div>
+          </div>
+          <p class="field__hint" style="margin-top: 8px;">
+            Ne fermez pas cette fenêtre pendant l’installation. Si une fenêtre système
+            d’autorisation s’affiche, validez-la pour continuer.
+          </p>
+        </div>
+      {/if}
+
+      {#if dockerInstallNote}
+        <div
+          class={dockerRebootRecommended ? "alert-warning" : "alert-info"}
+          style="margin-bottom: 14px;"
+        >
+          {dockerInstallNote}
+        </div>
+      {/if}
+
       {#if docker.error && !error}
         <ErrorCard
           error={docker.error}
           canLaunchDocker={docker.canLaunchDesktop}
-          busy={checkingDocker || waitingForDocker}
+          canAutoInstallDocker={docker.canAutoInstall}
+          os={docker.os}
+          busy={checkingDocker || waitingForDocker || installingDocker}
           onRetry={refreshDocker}
           onLaunchDocker={handleLaunchDockerDesktop}
+          onInstallDocker={handleAutoInstallDocker}
+          onFixLinuxPermissions={handleFixLinuxPermissions}
         />
       {/if}
 
       {#if waitingForDocker}
         <p class="alert-info" style="margin-top: 12px;">
-          Démarrage de Docker Desktop en cours… Patientez quelques instants, la détection est
-          automatique.
+          Démarrage de Docker en cours… Patientez quelques instants, la détection est automatique.
         </p>
       {/if}
     {/if}
 
     <div class="wizard-footer">
-      <button type="button" class="btn btn-secondary" onclick={() => goToStep(1)}>← Retour</button>
+      <button
+        type="button"
+        class="btn btn-secondary"
+        disabled={installingDocker}
+        onclick={() => goToStep(1)}
+      >
+        ← Retour
+      </button>
       <div class="actions-row">
         <button
           type="button"
           class="btn btn-secondary"
-          disabled={checkingDocker || waitingForDocker}
+          disabled={checkingDocker || waitingForDocker || installingDocker}
           onclick={refreshDocker}
         >
           {checkingDocker ? "Vérification…" : "Revérifier"}
@@ -483,7 +567,7 @@
         <button
           type="button"
           class="btn btn-primary"
-          disabled={!dockerReady}
+          disabled={!dockerReady || installingDocker}
           onclick={() => goToStep(3)}
         >
           Continuer →

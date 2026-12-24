@@ -14,11 +14,13 @@ use crate::config::{
     EnvSettings, DEFAULT_PASSWORD_LEN,
 };
 use crate::docker::{
-    check_docker, cleanup_custom_modules, execute_mysql_password_rotation, get_compose_services,
-    has_existing_db_volume, launch_docker_desktop, locate_docker_binary, remove_ianseo_config_inc,
-    remove_named_volume, run_compose_streaming, run_compose_watching_web_logs,
-    run_ianseo_backup_cmd, run_mysql_restore_from_file, run_mysqldump_to_file, ComposeRunOptions,
-    DockerDiagnostics, MysqlRotationOptions, ProgressEvent, SqlDumpOptions, SqlRestoreOptions,
+    check_docker, cleanup_custom_modules, execute_mysql_password_rotation,
+    fix_linux_docker_permissions, get_compose_services, has_existing_db_volume,
+    install_and_start_docker, launch_docker_desktop, locate_docker_binary,
+    remove_ianseo_config_inc, remove_named_volume, run_compose_streaming,
+    run_compose_watching_web_logs, run_ianseo_backup_cmd, run_mysql_restore_from_file,
+    run_mysqldump_to_file, ComposeRunOptions, DockerDiagnostics, DockerInstallOutcome,
+    MysqlRotationOptions, ProgressEvent, SqlDumpOptions, SqlRestoreOptions,
 };
 use crate::errors::AppError;
 use crate::logs::{build_diagnostic_report, DiagnosticContext, LogEntry, LOG_EVENT_NAME};
@@ -172,6 +174,74 @@ pub async fn check_docker_status(state: State<'_, AppRuntimeState>) -> Result<Do
 #[tauri::command]
 pub async fn launch_docker() -> Result<(), AppError> {
     launch_docker_desktop().await
+}
+
+/// Download, install, and start Docker automatically ONLY after explicit user & RGPD approval.
+#[tauri::command]
+pub async fn install_docker_automatically(
+    approved: bool,
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DockerInstallOutcome, AppError> {
+    if !approved {
+        return Err(AppError::validation(
+            "Votre approbation explicite (conditions et RGPD) est requise avant d'installer Docker.",
+        ));
+    }
+
+    let _guard = state
+        .try_begin_operation("docker-install", "Installation et démarrage de Docker")
+        .await?;
+
+    let custom_path = state.preferences.read().await.custom_docker_path.clone();
+    let app_clone = app.clone();
+    let outcome = install_and_start_docker(custom_path.as_deref(), move |ev| {
+        emit_progress(&app_clone, ev);
+    })
+    .await;
+
+    match outcome {
+        Ok(res) => {
+            state.finish_operation(None).await;
+            Ok(res)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+/// Fix Linux `/var/run/docker.sock` group & ACL permissions and start Docker service via pkexec
+/// ONLY after explicit user approval.
+#[tauri::command]
+pub async fn fix_docker_linux_permissions(
+    approved: bool,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DockerInstallOutcome, AppError> {
+    if !approved {
+        return Err(AppError::validation(
+            "Votre approbation explicite est requise pour modifier les droits Docker.",
+        ));
+    }
+
+    let _guard = state
+        .try_begin_operation("docker-install", "Configuration des droits Docker")
+        .await?;
+
+    let custom_path = state.preferences.read().await.custom_docker_path.clone();
+    let outcome = fix_linux_docker_permissions(custom_path.as_deref()).await;
+
+    match outcome {
+        Ok(res) => {
+            state.finish_operation(None).await;
+            Ok(res)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]

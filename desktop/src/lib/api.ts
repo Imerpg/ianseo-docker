@@ -9,6 +9,7 @@ import type {
   CustomModuleInfo,
   DashboardSnapshot,
   DockerDiagnostics,
+  DockerInstallOutcome,
   EnvSettings,
   GeneratedPasswords,
   LogEntry,
@@ -39,6 +40,18 @@ export async function checkDockerStatus(): Promise<DockerDiagnostics> {
 
 export async function launchDockerDesktop(): Promise<void> {
   return invoke<void>("launch_docker");
+}
+
+export async function installDockerAutomatically(
+  approved: boolean,
+): Promise<DockerInstallOutcome> {
+  return invoke<DockerInstallOutcome>("install_docker_automatically", { approved });
+}
+
+export async function fixDockerLinuxPermissions(
+  approved: boolean,
+): Promise<DockerInstallOutcome> {
+  return invoke<DockerInstallOutcome>("fix_docker_linux_permissions", { approved });
 }
 
 export async function checkPortAvailability(

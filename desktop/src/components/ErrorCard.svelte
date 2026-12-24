@@ -5,9 +5,13 @@
   interface Props {
     error: AppError;
     canLaunchDocker?: boolean;
+    canAutoInstallDocker?: boolean;
+    os?: "windows" | "macos" | "linux";
     busy?: boolean;
     onRetry?: () => void;
     onLaunchDocker?: () => void;
+    onInstallDocker?: (approved: boolean) => void;
+    onFixLinuxPermissions?: (approved: boolean) => void;
     onSwitchPort?: (port: number) => void;
     onRestoreBackup?: () => void;
     onOpenLogs?: () => void;
@@ -16,9 +20,13 @@
   let {
     error,
     canLaunchDocker = false,
+    canAutoInstallDocker = false,
+    os,
     busy = false,
     onRetry,
     onLaunchDocker,
+    onInstallDocker,
+    onFixLinuxPermissions,
     onSwitchPort,
     onRestoreBackup,
     onOpenLogs,
@@ -28,12 +36,16 @@
   let copiedCmd = $state(false);
   let copiedUrl = $state(false);
   let openUrlError = $state<string | null>(null);
+  let showInstallConsent = $state(false);
+  let installApproved = $state(false);
+  let showPermConsent = $state(false);
+  let permApproved = $state(false);
 
   const DOCKER_DOWNLOAD_URL = "https://www.docker.com/products/docker-desktop/";
   const LINUX_DOCKER_CMD = "sudo apt update && sudo apt install -y docker.io docker-compose-v2";
 
   const hasLinuxAptHint = $derived(
-    Boolean(error.suggestion && error.suggestion.includes("sudo apt")),
+    os === "linux" || Boolean(error.suggestion && error.suggestion.includes("sudo apt")),
   );
 
   async function openDownloadPage() {
@@ -75,6 +87,20 @@
       // Clipboard may be unavailable in restricted contexts
     }
   }
+
+  function confirmAutoInstall() {
+    if (!installApproved || !onInstallDocker) return;
+    showInstallConsent = false;
+    installApproved = false;
+    onInstallDocker(true);
+  }
+
+  function confirmFixLinuxPermissions() {
+    if (!permApproved || !onFixLinuxPermissions) return;
+    showPermConsent = false;
+    permApproved = false;
+    onFixLinuxPermissions(true);
+  }
 </script>
 
 <section class="error-card" role="alert">
@@ -93,16 +119,32 @@
   {/if}
 
   <div class="error-card__actions">
-    {#if error.remediation === "installDocker"}
+    {#if error.remediation === "installDocker" || error.remediation === "installComposeV2"}
+      {#if canAutoInstallDocker && onInstallDocker}
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={busy}
+          onclick={() => {
+            installApproved = false;
+            showInstallConsent = !showInstallConsent;
+          }}
+        >
+          Installer et démarrer Docker automatiquement
+        </button>
+      {/if}
       <button
         type="button"
-        class="btn btn-primary"
+        class={canAutoInstallDocker && onInstallDocker ? "btn btn-secondary" : "btn btn-primary"}
+        disabled={busy}
         onclick={openDownloadPage}
       >
-        Télécharger Docker Desktop
+        {canAutoInstallDocker && onInstallDocker
+          ? "Télécharger manuellement"
+          : "Télécharger Docker Desktop"}
       </button>
       {#if hasLinuxAptHint}
-        <button type="button" class="btn btn-secondary" onclick={copyLinuxCommand}>
+        <button type="button" class="btn btn-secondary" disabled={busy} onclick={copyLinuxCommand}>
           {copiedCmd ? "Commande copiée ✓" : "Copier la commande Linux"}
         </button>
       {/if}
@@ -114,7 +156,26 @@
     {:else if error.remediation === "startDockerDesktop"}
       {#if canLaunchDocker && onLaunchDocker}
         <button type="button" class="btn btn-primary" disabled={busy} onclick={onLaunchDocker}>
-          Lancer Docker Desktop
+          {os === "linux" ? "Démarrer le service Docker" : "Lancer Docker Desktop"}
+        </button>
+      {/if}
+      {#if onRetry}
+        <button type="button" class="btn btn-secondary" disabled={busy} onclick={onRetry}>
+          Revérifier
+        </button>
+      {/if}
+    {:else if error.remediation === "fixLinuxDockerGroup"}
+      {#if onFixLinuxPermissions}
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={busy}
+          onclick={() => {
+            permApproved = false;
+            showPermConsent = !showPermConsent;
+          }}
+        >
+          Corriger les droits Docker automatiquement
         </button>
       {/if}
       {#if onRetry}
@@ -150,6 +211,114 @@
       </button>
     {/if}
   </div>
+
+  {#if showInstallConsent && canAutoInstallDocker && onInstallDocker}
+    <div
+      class="card"
+      style="margin-top: 14px; padding: 14px 16px; background: var(--surface); border-color: var(--primary);"
+    >
+      <h4 style="margin-bottom: 8px;">Approbation requise & information RGPD</h4>
+      <ul style="margin: 0 0 10px 18px; padding: 0; font-size: 0.9rem; line-height: 1.5;">
+        {#if os === "linux"}
+          <li>
+            <strong>Installation système :</strong> télécharge et installe les paquets libres
+            <span class="mono">docker.io</span> et <span class="mono">docker-compose-v2</span> depuis
+            les dépôts officiels Ubuntu/Debian, démarre le service Docker et autorise votre compte
+            utilisateur (une fenêtre système vous demandera votre mot de passe administrateur).
+          </li>
+        {:else}
+          <li>
+            <strong>Logiciel tiers (Docker Desktop) :</strong> télécharge l’installeur officiel
+            depuis <span class="mono">desktop.docker.com</span> (édité par Docker Inc., gratuit pour
+            un usage personnel, associatif ou petit club), lance l’installation (une fenêtre Windows
+            UAC vous demandera confirmation) et démarre Docker Desktop.
+          </li>
+        {/if}
+        <li>
+          <strong>Confidentialité & RGPD :</strong> <strong>Ianseo Docker</strong> ne collecte ni ne
+          transmet aucune donnée personnelle ou télémétrie. Toutes vos compétitions, noms d’archers,
+          licences et sauvegardes restent <strong>strictement en local sur cet ordinateur</strong>.
+        </li>
+        <li>
+          <strong>Connexions réseau :</strong> seule l’adresse IP publique de votre connexion est
+          visible par les serveurs officiels de téléchargement ({os === "linux"
+            ? "dépôts Ubuntu/Debian"
+            : "desktop.docker.com"}) le temps de l’installation, ainsi que par
+          <span class="mono">github.com</span> si les mises à jour automatiques de l’application restent
+          activées (désactivables à tout moment dans l’onglet <em>Mise à jour</em>).
+        </li>
+      </ul>
+
+      <label class="checkbox-row" style="margin-bottom: 12px;">
+        <input type="checkbox" bind:checked={installApproved} disabled={busy} />
+        <span>
+          J’ai pris connaissance des informations RGPD ci-dessus et j’autorise le téléchargement,
+          l’installation et le démarrage automatique de Docker sur cet ordinateur.
+        </span>
+      </label>
+
+      <div class="actions-row" style="margin: 0;">
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={busy || !installApproved}
+          onclick={confirmAutoInstall}
+        >
+          Confirmer, installer et démarrer Docker
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary"
+          disabled={busy}
+          onclick={() => {
+            showInstallConsent = false;
+            installApproved = false;
+          }}
+        >
+          Annuler
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if showPermConsent && onFixLinuxPermissions}
+    <div
+      class="card"
+      style="margin-top: 14px; padding: 14px 16px; background: var(--surface); border-color: var(--primary);"
+    >
+      <h4 style="margin-bottom: 8px;">Approbation requise — Droits Docker (Linux)</h4>
+      <p class="field__hint" style="margin-bottom: 10px;">
+        Votre mot de passe administrateur va être demandé par le système (<span class="mono">pkexec</span>)
+        pour démarrer Docker, ajouter votre compte au groupe <span class="mono">docker</span> et
+        activer l’accès immédiat sans redémarrage. Aucune donnée n’est envoyée sur Internet.
+      </p>
+      <label class="checkbox-row" style="margin-bottom: 12px;">
+        <input type="checkbox" bind:checked={permApproved} disabled={busy} />
+        <span>J’autorise l’attribution des droits Docker à mon compte utilisateur local.</span>
+      </label>
+      <div class="actions-row" style="margin: 0;">
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={busy || !permApproved}
+          onclick={confirmFixLinuxPermissions}
+        >
+          Confirmer et appliquer les droits
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary"
+          disabled={busy}
+          onclick={() => {
+            showPermConsent = false;
+            permApproved = false;
+          }}
+        >
+          Annuler
+        </button>
+      </div>
+    </div>
+  {/if}
 
   {#if openUrlError}
     <p class="error-card__suggestion">
