@@ -14,6 +14,9 @@ pub const STACK_FILES: &[&str] = &[
     "web/ianseo-backup.sh",
     "web/ianseo_backup.php",
     "web/ianseo.conf",
+    "web/ianseo-overlay.conf",
+    "web/overlay/overlay.css",
+    "web/overlay/overlay.js",
     "web/php.ini",
 ];
 

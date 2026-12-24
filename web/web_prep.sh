@@ -63,6 +63,7 @@ DB_HOST="${DB_HOST:-db}"
 MYSQL_SSL_SKIP="${MYSQL_SSL_SKIP:-1}"
 IANSEO_URL="${IANSEO_URL:-http://localhost/ianseo/Update/index-action.php}"
 IANSEO_AUTO_UPDATE="${IANSEO_AUTO_UPDATE:-0}"
+IANSEO_UI_OVERLAY="${IANSEO_UI_OVERLAY:-1}"
 IANSEO_UPDATE_USER="${IANSEO_UPDATE_USER:-}"
 IANSEO_UPDATE_PASS="${IANSEO_UPDATE_PASS:-}"
 IANSEO_UPDATE_FORCE="${IANSEO_UPDATE_FORCE:-0}"
@@ -760,6 +761,29 @@ backup_loop()
     done
 }
 
+# ------------------------------------------------------------
+#  configure_overlay — toggle the update-resilient Apache UI overlay
+#    - active when IANSEO_UI_OVERLAY=1 and Modules/Custom/THEME is absent
+# ------------------------------------------------------------
+configure_overlay()
+{
+    if [ ! -f /etc/apache2/conf-available/z-ianseo-overlay.conf ]; then
+        return 0
+    fi
+
+    if [ "$IANSEO_UI_OVERLAY" = "1" ] && [ ! -d "${CUSTOM_DIR}/THEME" ]; then
+        a2enconf z-ianseo-overlay > /dev/null 2>&1 || true
+        notify "INFO" "overlay" "Apache UI overlay enabled (screen-only, update-resilient)"
+    else
+        a2disconf z-ianseo-overlay > /dev/null 2>&1 || true
+        if [ -d "${CUSTOM_DIR}/THEME" ]; then
+            notify "INFO" "overlay" "Apache UI overlay auto-disabled because Modules/Custom/THEME is installed"
+        else
+            notify "INFO" "overlay" "Apache UI overlay disabled (IANSEO_UI_OVERLAY=${IANSEO_UI_OVERLAY})"
+        fi
+    fi
+}
+
 # ============================================================
 #  Main script
 # ============================================================
@@ -773,6 +797,7 @@ install_modules
 harden_permissions
 update_ianseo
 generate_config
+configure_overlay
 
 notify "OK" "main" "web_prep script completed"
 notify "INFO" "main" "starting application..."
