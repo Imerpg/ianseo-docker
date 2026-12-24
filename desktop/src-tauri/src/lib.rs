@@ -104,6 +104,8 @@ pub fn run() {
             commands::install_app_update,
             commands::get_stack_backups,
             commands::rollback_server_stack,
+            commands::open_external_url,
+            commands::open_workspace_folder,
         ])
         .run(tauri::generate_context!())
         .expect("erreur lors du lancement de l'application Ianseo Docker");
@@ -125,6 +127,21 @@ mod tests {
         assert!(
             !cfg.endpoints.is_empty(),
             "plugins.updater.endpoints should configure the GitHub Releases manifest URL"
+        );
+    }
+
+    #[test]
+    fn default_capability_includes_opener_default_url_scope() {
+        let raw = include_str!("../capabilities/default.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).expect("capabilities/default.json must be valid JSON");
+        let perms = parsed
+            .get("permissions")
+            .and_then(|v| v.as_array())
+            .expect("permissions array must exist");
+        assert!(
+            perms.iter().any(|p| p.as_str() == Some("opener:default")),
+            "capabilities/default.json must include opener:default so http/https links work"
         );
     }
 }

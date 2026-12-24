@@ -1992,3 +1992,130 @@ pub async fn rollback_server_stack(
         }
     }
 }
+
+pub fn validate_external_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let parsed = tauri::Url::parse(trimmed)
+        .map_err(|_| "L'adresse web à ouvrir est invalide.".to_string())?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("Seuls les liens http:// et https:// peuvent être ouverts.".to_string());
+    }
+    if parsed.host_str().map(str::is_empty).unwrap_or(true) {
+        return Err("L'adresse web ne contient pas de nom d'hôte valide.".to_string());
+    }
+    Ok(parsed.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn is_wsl_environment() -> bool {
+    std::env::var_os("WSL_DISTRO_NAME").is_some()
+        || fs::read_to_string("/proc/version")
+            .map(|v| v.to_ascii_lowercase().contains("microsoft"))
+            .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn try_open_on_wsl(target: &str) -> bool {
+    if !is_wsl_environment() {
+        return false;
+    }
+    std::process::Command::new("explorer.exe")
+        .arg(target)
+        .spawn()
+        .is_ok()
+}
+
+/// Open an `http://` or `https://` URL in the system default browser.
+/// Works across Windows, macOS, native Linux (`xdg-open`/`gio`), and WSL (`explorer.exe`).
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), AppError> {
+    let validated = validate_external_url(&url).map_err(AppError::validation)?;
+
+    if tauri_plugin_opener::open_url(&validated, None::<&str>).is_ok() {
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    if try_open_on_wsl(&validated) {
+        return Ok(());
+    }
+
+    Err(AppError::workspace(format!(
+        "Impossible d'ouvrir le navigateur automatiquement. Copiez et ouvrez cette adresse manuellement : {validated}"
+    )))
+}
+
+/// Open a folder strictly confined inside the configured workspace directory (e.g. `./backups`).
+#[tauri::command]
+pub async fn open_workspace_folder(
+    path: String,
+    state: State<'_, AppRuntimeState>,
+) -> Result<(), AppError> {
+    let ws = resolve_workspace_path(&state).await?;
+    let target = PathBuf::from(path.trim());
+
+    // Ensure `<workspace>/backups` exists before opening when requested directly.
+    if !target.exists() && target == ws.join("backups") {
+        fs::create_dir_all(&target).map_err(|e| {
+            AppError::workspace(format!("Impossible de créer le dossier de sauvegardes : {e}"))
+        })?;
+    }
+
+    let canon_ws = fs::canonicalize(&ws).map_err(|e| {
+        AppError::workspace(format!("Dossier d'installation inaccessible : {e}"))
+    })?;
+    let canon_target = fs::canonicalize(&target).map_err(|e| {
+        AppError::workspace(format!("Le dossier demandé est introuvable : {e}"))
+    })?;
+
+    if !canon_target.starts_with(&canon_ws) || !canon_target.is_dir() {
+        return Err(AppError::validation(
+            "Seuls les dossiers situés dans votre installation Ianseo peuvent être ouverts.",
+        ));
+    }
+
+    if tauri_plugin_opener::open_path(&canon_target, None::<&str>).is_ok() {
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    if is_wsl_environment() {
+        if let Ok(out) = std::process::Command::new("wslpath")
+            .arg("-w")
+            .arg(&canon_target)
+            .output()
+        {
+            if out.status.success() {
+                let win_path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !win_path.is_empty() && try_open_on_wsl(&win_path) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    Err(AppError::workspace(format!(
+        "Impossible d'ouvrir le gestionnaire de fichiers pour : {}",
+        canon_target.display()
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_external_url;
+
+    #[test]
+    fn validate_external_url_allows_http_and_https_and_blocks_other_schemes() {
+        assert_eq!(
+            validate_external_url("https://www.docker.com/products/docker-desktop/").unwrap(),
+            "https://www.docker.com/products/docker-desktop/"
+        );
+        assert_eq!(
+            validate_external_url("http://localhost:8080/ianseo/").unwrap(),
+            "http://localhost:8080/ianseo/"
+        );
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("not a url").is_err());
+    }
+}

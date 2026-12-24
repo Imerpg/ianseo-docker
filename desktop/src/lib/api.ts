@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AppUpdateInfo,
   BackupOverview,
@@ -278,9 +278,13 @@ export async function pickSaveDiagnosticPath(defaultName: string): Promise<strin
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
-  await openUrl(url);
+  try {
+    await invoke<void>("open_external_url", { url });
+  } catch {
+    await openUrl(url);
+  }
 }
 
 export async function openLocalFolder(path: string): Promise<void> {
-  await openPath(path);
+  await invoke<void>("open_workspace_folder", { path });
 }
