@@ -187,7 +187,7 @@
   >
     <div>
       <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-        <h2 style="font-size: 1.35rem;">Journaux en direct</h2>
+        <h1 style="font-size: 1.45rem;">Journaux en direct</h1>
         <span class={["badge", streaming && !paused ? "badge--healthy" : "badge--stopped"]}>
           <span class="badge__dot"></span>
           {#if !streaming}
@@ -224,8 +224,8 @@
   {/if}
 
   {#if infoMessage}
-    <div class="alert-success" style="margin-bottom: 14px;">
-      <strong>✓</strong> {infoMessage}
+    <div class="alert-success" style="margin-bottom: 14px;" role="status">
+      {infoMessage}
     </div>
   {/if}
 
@@ -241,6 +241,7 @@
     <div class="filter-group" role="group" aria-label="Filtrer par composant">
       <button
         type="button"
+        aria-pressed={serviceFilter === "all"}
         class={["filter-pill", serviceFilter === "all" && "filter-pill--active"]}
         onclick={() => (serviceFilter = "all")}
       >
@@ -248,6 +249,7 @@
       </button>
       <button
         type="button"
+        aria-pressed={serviceFilter === "web"}
         class={["filter-pill", serviceFilter === "web" && "filter-pill--active"]}
         onclick={() => (serviceFilter = "web")}
       >
@@ -255,6 +257,7 @@
       </button>
       <button
         type="button"
+        aria-pressed={serviceFilter === "db"}
         class={["filter-pill", serviceFilter === "db" && "filter-pill--active"]}
         onclick={() => (serviceFilter = "db")}
       >
@@ -265,6 +268,7 @@
     <div class="filter-group" role="group" aria-label="Filtrer par gravité">
       <button
         type="button"
+        aria-pressed={levelFilter === "all"}
         class={["filter-pill", levelFilter === "all" && "filter-pill--active"]}
         onclick={() => (levelFilter = "all")}
       >
@@ -272,13 +276,15 @@
       </button>
       <button
         type="button"
+        aria-pressed={levelFilter === "warn"}
         class={["filter-pill", levelFilter === "warn" && "filter-pill--active"]}
         onclick={() => (levelFilter = "warn")}
       >
-        Alertes & erreurs ({warnCount + errorCount})
+        Alertes et erreurs ({warnCount + errorCount})
       </button>
       <button
         type="button"
+        aria-pressed={levelFilter === "error"}
         class={["filter-pill", levelFilter === "error" && "filter-pill--active"]}
         onclick={() => (levelFilter = "error")}
       >
@@ -290,6 +296,7 @@
       type="search"
       class="input"
       style="flex: 1; min-width: 200px; padding: 7px 12px;"
+      aria-label="Rechercher dans les journaux"
       placeholder="Rechercher un mot-clé…"
       bind:value={searchQuery}
     />

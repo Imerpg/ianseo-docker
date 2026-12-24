@@ -9,6 +9,7 @@
     pickIanseoFile,
     pickSqlOpenFile,
     pickSqlSavePath,
+    purgeArchivedBackups,
     restoreCompetitionSnapshot,
     restoreSqlDump,
     runCompetitionExport,
@@ -37,10 +38,35 @@
   let error = $state<AppError | null>(null);
   let notice = $state<string | null>(null);
   let progress = $state<ProgressEvent | null>(null);
+
   let pendingSqlRestorePath = $state<string | null>(null);
+  let pendingSnapshotRestore = $state<{ category: "history" | "archived"; fileName: string } | null>(
+    null,
+  );
+  let confirmPurgeArchives = $state(false);
+
+  let historySearch = $state("");
+  let historyLimit = $state(20);
+  let archivedLimit = $state(20);
 
   const isBusy = $derived(busy || snapshot.activeOperation !== null);
-  const dbRunning = $derived(snapshot.services.some((s) => s.service === "db" && s.state === "running"));
+  const dbRunning = $derived(
+    snapshot.services.some((s) => s.service === "db" && s.state === "running"),
+  );
+
+  const filteredHistory = $derived.by(() => {
+    const all = overview?.history ?? [];
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return all;
+    return all.filter((f) => f.fileName.toLowerCase().includes(q));
+  });
+
+  const filteredArchived = $derived.by(() => {
+    const all = overview?.archived ?? [];
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return all;
+    return all.filter((f) => f.fileName.toLowerCase().includes(q));
+  });
 
   async function refreshOverview() {
     error = null;
@@ -87,9 +113,19 @@
       case "pending-import":
         return { label: "En attente d’import", cls: "badge--busy" };
       case "db-only":
-        return { label: "Pas encore exportée", cls: "badge--stopped" };
+        return { label: "Pas encore sauvegardée", cls: "badge--stopped" };
       default:
         return { label: state, cls: "badge--stopped" };
+    }
+  }
+
+  function handleSubtabKeydown(event: KeyboardEvent) {
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      event.preventDefault();
+      subtab = subtab === "competitions" ? "sql" : "competitions";
+      error = null;
+      const targetId = subtab === "competitions" ? "subtab-comp" : "subtab-sql";
+      document.getElementById(targetId)?.focus();
     }
   }
 
@@ -123,13 +159,31 @@
     }
   }
 
-  async function handleRestoreSnapshot(category: string, fileName: string) {
+  async function confirmAndRestoreSnapshot() {
+    if (!pendingSnapshotRestore) return;
+    const { category, fileName } = pendingSnapshotRestore;
     busy = true;
     error = null;
     notice = null;
     try {
       overview = await restoreCompetitionSnapshot(category, fileName);
+      pendingSnapshotRestore = null;
       notice = overview.notice ?? "Version restaurée avec succès.";
+    } catch (e) {
+      error = normalizeAppError(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handlePurgeArchives() {
+    busy = true;
+    error = null;
+    notice = null;
+    try {
+      overview = await purgeArchivedBackups();
+      confirmPurgeArchives = false;
+      notice = overview.notice ?? "Nettoyage des archives terminé.";
     } catch (e) {
       error = normalizeAppError(e);
     } finally {
@@ -175,7 +229,7 @@
       onSnapshotUpdated(next);
       pendingSqlRestorePath = null;
       notice =
-        "Sauvegarde SQL restaurée avec succès (un point de sécurité pre-restore-*.sql a été créé dans backups/).";
+        "Sauvegarde SQL restaurée avec succès (copie de sécurité pre-restore-*.sql créée dans backups/ et anciens fichiers .ianseo archivés).";
       await refreshOverview();
     } catch (e) {
       error = normalizeAppError(e);
@@ -191,10 +245,10 @@
     style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 16px;"
   >
     <div>
-      <h2 style="font-size: 1.35rem; margin-bottom: 4px;">Sauvegardes et restauration</h2>
+      <h1 style="font-size: 1.45rem; margin-bottom: 4px;">Sauvegardes et restauration</h1>
       <p class="field__hint">
-        Vos compétitions sont automatiquement sauvegardées en fichiers portables
-        <span class="mono">.ianseo</span> dans votre dossier local.
+        Vos compétitions sont enregistrées en fichiers portables <span class="mono">.ianseo</span>
+        dans votre dossier local.
       </p>
     </div>
 
@@ -202,13 +256,18 @@
       {#if overview}
         <button
           type="button"
-          class="btn btn-secondary"
+          class="btn btn-secondary btn--sm"
           onclick={() => openLocalFolder(overview!.backupRoot)}
         >
           Ouvrir le dossier backups
         </button>
       {/if}
-      <button type="button" class="btn btn-secondary" disabled={isBusy} onclick={refreshOverview}>
+      <button
+        type="button"
+        class="btn btn-secondary btn--sm"
+        disabled={isBusy}
+        onclick={refreshOverview}
+      >
         Actualiser
       </button>
     </div>
@@ -216,34 +275,40 @@
 
   <div class="subtabs" role="tablist" aria-label="Type de sauvegarde">
     <button
+      id="subtab-comp"
       type="button"
       role="tab"
       aria-selected={subtab === "competitions"}
+      tabindex={subtab === "competitions" ? 0 : -1}
       class={["subtab", subtab === "competitions" && "subtab--active"]}
       onclick={() => {
         subtab = "competitions";
         error = null;
       }}
+      onkeydown={handleSubtabKeydown}
     >
       Compétitions (.ianseo) — recommandé
     </button>
     <button
+      id="subtab-sql"
       type="button"
       role="tab"
       aria-selected={subtab === "sql"}
+      tabindex={subtab === "sql" ? 0 : -1}
       class={["subtab", subtab === "sql" && "subtab--active"]}
       onclick={() => {
         subtab = "sql";
         error = null;
       }}
+      onkeydown={handleSubtabKeydown}
     >
       Base de données complète (.sql)
     </button>
   </div>
 
   {#if notice}
-    <div class="alert-success" style="margin-bottom: 16px;">
-      <strong>✓</strong> {notice}
+    <div class="alert-success" style="margin-bottom: 16px;" role="status">
+      {notice}
     </div>
   {/if}
 
@@ -254,10 +319,10 @@
   {/if}
 
   {#if isBusy && progress}
-    <div class="progress-box" style="margin-bottom: 16px;">
+    <div class="progress-box" style="margin-bottom: 16px;" role="status" aria-live="polite">
       <div class="progress-box__top">
         <span>{progress.label}</span>
-        <span>{progress.percent} %</span>
+        <span class="mono tabular">{progress.percent} %</span>
       </div>
       <div class="progress-track">
         <div class="progress-fill" style="width: {progress.percent}%;"></div>
@@ -298,12 +363,44 @@
     {#if !overview.containerRunning}
       <div class="alert-info" style="margin-bottom: 16px;">
         Le serveur Ianseo est actuellement arrêté. Vous pouvez tout de même déposer un fichier
-        <span class="mono">.ianseo</span> ou restaurer une archive : elle sera importée
-        automatiquement au prochain démarrage.
+        <span class="mono">.ianseo</span> ou restaurer une archive : elle sera importée au prochain
+        démarrage.
       </div>
     {/if}
 
-    <h3 style="margin-bottom: 8px;">Compétitions actives</h3>
+    {#if pendingSnapshotRestore}
+      <div class="confirm-drawer" role="region" aria-label="Confirmation de restauration">
+        <h3 style="margin-bottom: 6px;">Confirmer la restauration de cette version</h3>
+        <p style="margin-bottom: 10px;">
+          Fichier sélectionné : <strong class="mono">{pendingSnapshotRestore.fileName}</strong>
+        </p>
+        <p class="field__hint" style="margin-bottom: 12px;">
+          Seule cette compétition sera restaurée dans Ianseo (les autres compétitions actives ne
+          seront pas touchées). Avant le remplacement, une copie de sécurité de l’état actuel est
+          enregistrée dans l’historique.
+        </p>
+        <div class="actions-row">
+          <button
+            type="button"
+            class="btn btn-primary btn--sm"
+            disabled={isBusy}
+            onclick={confirmAndRestoreSnapshot}
+          >
+            {isBusy ? "Restauration…" : "Confirmer la restauration"}
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary btn--sm"
+            disabled={isBusy}
+            onclick={() => (pendingSnapshotRestore = null)}
+          >
+            Annuler
+          </button>
+        </div>
+      </div>
+    {/if}
+
+    <h2 style="font-size: 1.15rem; margin-bottom: 8px;">Compétitions actives</h2>
     {#if overview.liveStatus && overview.liveStatus.competitions.length > 0}
       <div class="table-wrap" style="margin-bottom: 20px;">
         <table class="data-table">
@@ -326,7 +423,7 @@
                   </span>
                 </td>
                 <td class="mono">{row.fileName}</td>
-                <td>{row.sizeDisplay}</td>
+                <td class="tabular">{row.sizeDisplay}</td>
               </tr>
             {/each}
           </tbody>
@@ -346,8 +443,8 @@
             {#each overview.competitions as file}
               <tr>
                 <td class="mono"><strong>{file.fileName}</strong></td>
-                <td>{file.modifiedAt}</td>
-                <td>{formatSize(file.sizeBytes)}</td>
+                <td class="tabular">{file.modifiedAt}</td>
+                <td class="tabular">{formatSize(file.sizeBytes)}</td>
               </tr>
             {/each}
           </tbody>
@@ -360,81 +457,175 @@
       </p>
     {/if}
 
-    <!-- History & Archived -->
+    <!-- Recherche dans l'historique et les archives -->
+    {#if overview.history.length > 0 || overview.archived.length > 0}
+      <div class="field" style="max-width: 380px; margin-bottom: 14px;">
+        <label for="backup-search">Filtrer l’historique et les archives</label>
+        <input
+          id="backup-search"
+          type="search"
+          class="input"
+          placeholder="Code compétition ou date…"
+          bind:value={historySearch}
+        />
+      </div>
+    {/if}
+
     <div class="grid-2">
       <section class="subcard">
-        <h4 style="margin-bottom: 6px;">Historique horodaté ({overview.history.length})</h4>
+        <h3 style="font-size: 1.05rem; margin-bottom: 6px;" class="tabular">
+          Historique horodaté ({filteredHistory.length})
+        </h3>
         <p class="field__hint" style="margin-bottom: 10px;">
           Copies automatiques créées avant chaque modification ou mise à jour.
         </p>
-        {#if overview.history.length === 0}
-          <p class="field__hint">Aucun instantané dans l’historique.</p>
+        {#if filteredHistory.length === 0}
+          <p class="field__hint">Aucun instantané correspondant dans l’historique.</p>
         {:else}
           <div class="file-list">
-            {#each overview.history.slice(0, 20) as file}
+            {#each filteredHistory.slice(0, historyLimit) as file}
               <div class="file-row">
-                <div>
+                <div style="min-width: 0;">
                   <div class="mono" style="font-size: 0.82rem; word-break: break-all;">
                     {file.fileName}
                   </div>
-                  <div class="field__hint" style="font-size: 0.78rem;">
-                    {file.modifiedAt} · {formatSize(file.sizeBytes)}
+                  <div class="field__hint tabular" style="font-size: 0.78rem;">
+                    {file.modifiedAt} — {formatSize(file.sizeBytes)}
                   </div>
                 </div>
                 <button
                   type="button"
-                  class="btn btn-secondary"
-                  style="padding: 5px 10px; font-size: 0.82rem;"
+                  class="btn btn-secondary btn--sm"
                   disabled={isBusy}
-                  onclick={() => handleRestoreSnapshot("history", file.fileName)}
+                  onclick={() =>
+                    (pendingSnapshotRestore = { category: "history", fileName: file.fileName })}
                 >
                   Restaurer
                 </button>
               </div>
             {/each}
           </div>
+          {#if filteredHistory.length > historyLimit}
+            <div style="margin-top: 10px;">
+              <button
+                type="button"
+                class="btn btn-secondary btn--sm"
+                onclick={() => (historyLimit += 20)}
+              >
+                Afficher plus ({filteredHistory.length - historyLimit} restant(s))
+              </button>
+            </div>
+          {/if}
         {/if}
       </section>
 
       <section class="subcard">
-        <h4 style="margin-bottom: 6px;">Compétitions supprimées ({overview.archived.length})</h4>
+        <h3 style="font-size: 1.05rem; margin-bottom: 6px;" class="tabular">
+          Archives et compétitions supprimées ({filteredArchived.length})
+        </h3>
         <p class="field__hint" style="margin-bottom: 10px;">
-          Archivées automatiquement lors d’une suppression dans Ianseo pour éviter toute perte.
+          Compétitions archivées après suppression, réinitialisation ou restauration SQL.
         </p>
-        {#if overview.archived.length === 0}
-          <p class="field__hint">Aucune compétition archivée.</p>
+        {#if filteredArchived.length === 0}
+          <p class="field__hint">Aucune archive trouvée.</p>
         {:else}
           <div class="file-list">
-            {#each overview.archived.slice(0, 20) as file}
+            {#each filteredArchived.slice(0, archivedLimit) as file}
               <div class="file-row">
-                <div>
+                <div style="min-width: 0;">
                   <div class="mono" style="font-size: 0.82rem; word-break: break-all;">
                     {file.fileName}
                   </div>
-                  <div class="field__hint" style="font-size: 0.78rem;">
-                    {file.modifiedAt} · {formatSize(file.sizeBytes)}
+                  <div class="field__hint tabular" style="font-size: 0.78rem;">
+                    {file.modifiedAt} — {formatSize(file.sizeBytes)}
                   </div>
                 </div>
                 <button
                   type="button"
-                  class="btn btn-secondary"
-                  style="padding: 5px 10px; font-size: 0.82rem;"
+                  class="btn btn-secondary btn--sm"
                   disabled={isBusy}
-                  onclick={() => handleRestoreSnapshot("archived", file.fileName)}
+                  onclick={() =>
+                    (pendingSnapshotRestore = { category: "archived", fileName: file.fileName })}
                 >
                   Restaurer
                 </button>
               </div>
             {/each}
           </div>
+          {#if filteredArchived.length > archivedLimit}
+            <div style="margin-top: 10px;">
+              <button
+                type="button"
+                class="btn btn-secondary btn--sm"
+                onclick={() => (archivedLimit += 20)}
+              >
+                Afficher plus ({filteredArchived.length - archivedLimit} restant(s))
+              </button>
+            </div>
+          {/if}
         {/if}
       </section>
     </div>
+
+    <!-- Nettoyage RGPD fin de saison -->
+    <section class="subcard stack-gap">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+        <div style="flex: 1; min-width: 240px;">
+          <h3 style="font-size: 1.02rem; margin-bottom: 4px;">
+            Nettoyage de fin de saison (confidentialité / RGPD)
+          </h3>
+          <p class="field__hint">
+            Les sauvegardes peuvent contenir des données personnelles d’archers (dont des mineurs et
+            leurs photos). Cette action supprime les anciens instantanés, les archives et les dumps
+            automatiques <span class="mono">pre-reset / pre-restore</span> sans toucher à vos
+            compétitions actives.
+          </p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-danger-outline btn--sm"
+          disabled={isBusy}
+          onclick={() => (confirmPurgeArchives = !confirmPurgeArchives)}
+        >
+          Nettoyer les archives
+        </button>
+      </div>
+
+      {#if confirmPurgeArchives}
+        <div class="confirm-drawer confirm-drawer--danger" style="margin-bottom: 0;">
+          <p style="margin-bottom: 10px;">
+            <strong>Confirmer la suppression définitive des archives ?</strong> Les fichiers dans
+            <span class="mono">backups/history/</span>, <span class="mono">backups/archived/</span>
+            et les dumps automatiques <span class="mono">pre-reset-*.sql</span> /
+            <span class="mono">pre-restore-*.sql</span> seront effacés définitivement. Vos
+            compétitions actives restent intactes.
+          </p>
+          <div class="actions-row">
+            <button
+              type="button"
+              class="btn btn-danger btn--sm"
+              disabled={isBusy}
+              onclick={handlePurgeArchives}
+            >
+              {isBusy ? "Suppression…" : "Supprimer les archives"}
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary btn--sm"
+              disabled={isBusy}
+              onclick={() => (confirmPurgeArchives = false)}
+            >
+              Annuler
+            </button>
+          </div>
+        </div>
+      {/if}
+    </section>
   {:else if overview && subtab === "sql"}
     <div class="alert-info" style="margin-bottom: 16px;">
       Une sauvegarde SQL complète enregistre <strong>l’intégralité de la base MySQL</strong>
-      (toutes les compétitions, les réglages globaux d’Ianseo et les tables des modules
-      complémentaires). Idéal avant une mise à jour majeure ou pour migrer sur un autre ordinateur.
+      (toutes les compétitions, réglages globaux et modules). Idéal avant une mise à jour majeure ou
+      pour migrer sur un autre ordinateur.
     </div>
 
     {#if !dbRunning}
@@ -464,13 +655,14 @@
     </div>
 
     {#if pendingSqlRestorePath}
-      <section class="rotation-box" style="margin-bottom: 16px; border-color: #f59e0b;">
-        <h4 style="margin-bottom: 6px;">Confirmer la restauration de la base complète</h4>
+      <section class="confirm-drawer">
+        <h3 style="margin-bottom: 6px;">Confirmer la restauration de la base complète</h3>
         <p class="field__hint" style="margin-bottom: 10px;">
           Fichier sélectionné : <strong class="mono">{pendingSqlRestorePath}</strong><br />
-          La base actuelle sera remplacée par ce fichier. Par sécurité, une copie automatique
-          <span class="mono">pre-restore-*.sql</span> de l’état actuel sera enregistrée dans
-          <span class="mono">backups/</span> juste avant la restauration.
+          La base actuelle sera remplacée par ce fichier. Une copie de sécurité obligatoire
+          <span class="mono">pre-restore-*.sql</span> est créée juste avant (si elle échoue, la
+          restauration est annulée), et les anciens fichiers <span class="mono">.ianseo</span>
+          actifs sont archivés dans <span class="mono">backups/archived/pre-sql-restore_…/</span>.
         </p>
         <div class="actions-row">
           <button
@@ -483,7 +675,7 @@
           </button>
           <button
             type="button"
-            class="btn btn-link"
+            class="btn btn-secondary"
             disabled={isBusy}
             onclick={() => (pendingSqlRestorePath = null)}
           >
@@ -494,20 +686,19 @@
     {/if}
 
     {#if overview.sqlBackups.length > 0}
-      <h4 style="margin-bottom: 8px;">Sauvegardes SQL présentes dans backups/</h4>
+      <h3 style="font-size: 1.05rem; margin-bottom: 8px;">Sauvegardes SQL présentes dans backups/</h3>
       <div class="file-list">
         {#each overview.sqlBackups as file}
           <div class="file-row">
-            <div>
-              <div class="mono" style="font-size: 0.85rem;">{file.fileName}</div>
-              <div class="field__hint" style="font-size: 0.8rem;">
-                {file.modifiedAt} · {formatSize(file.sizeBytes)}
+            <div style="min-width: 0;">
+              <div class="mono" style="font-size: 0.85rem; word-break: break-all;">{file.fileName}</div>
+              <div class="field__hint tabular" style="font-size: 0.8rem;">
+                {file.modifiedAt} — {formatSize(file.sizeBytes)}
               </div>
             </div>
             <button
               type="button"
-              class="btn btn-secondary"
-              style="padding: 5px 10px; font-size: 0.82rem;"
+              class="btn btn-secondary btn--sm"
               disabled={isBusy || !dbRunning}
               onclick={() => (pendingSqlRestorePath = file.fullPath)}
             >

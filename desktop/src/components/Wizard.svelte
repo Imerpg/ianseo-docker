@@ -60,7 +60,7 @@
     mysqlRootPassword: "",
     dbHost: "db",
     mysqlSslSkip: true,
-    ianseoAutoUpdate: true,
+    ianseoAutoUpdate: false,
     ianseoUrl: "http://localhost/ianseo/Update/index-action.php",
     ianseoUpdateUser: "",
     ianseoUpdatePass: "",
@@ -73,7 +73,7 @@
     ianseoBackupPictures: true,
     ianseoBackupKeep: 10,
     ianseoAutoImport: true,
-    ianseoImportOverwrite: true,
+    ianseoImportOverwrite: false,
   });
 
   let portCheck = $state<PortCheckResult | null>(null);
@@ -304,8 +304,8 @@
 
 <div class="card">
   <div style="margin-bottom: 18px;">
-    <h2 style="font-size: 1.35rem; margin-bottom: 4px;">Assistant de premier lancement</h2>
-    <p style="color: var(--text-muted); font-size: 0.93rem;">
+    <h1 style="font-size: 1.45rem; margin-bottom: 4px;">Assistant de premier lancement</h1>
+    <p class="field__hint">
       Configurez votre serveur de compétition Ianseo en quelques clics, sans ligne de commande.
     </p>
   </div>
@@ -330,9 +330,13 @@
       <ErrorCard
         {error}
         canLaunchDocker={docker?.canLaunchDesktop ?? false}
-        busy={busy || waitingForDocker}
+        canAutoInstallDocker={docker?.canAutoInstall ?? false}
+        os={docker?.os}
+        busy={busy || waitingForDocker || installingDocker}
         onRetry={step === 2 ? refreshDocker : step === 5 ? runInitialInstall : undefined}
         onLaunchDocker={handleLaunchDockerDesktop}
+        onInstallDocker={handleAutoInstallDocker}
+        onFixLinuxPermissions={handleFixLinuxPermissions}
         onSwitchPort={step === 5 ? handlePortRemediation : useSuggestedPort}
       />
     </div>
@@ -342,6 +346,7 @@
     <div class="grid-2" style="margin-bottom: 18px;">
       <button
         type="button"
+        aria-pressed={mode === "new"}
         class={["choice-card", mode === "new" && "choice-card--selected"]}
         onclick={() => {
           mode = "new";
@@ -357,6 +362,7 @@
 
       <button
         type="button"
+        aria-pressed={mode === "existing"}
         class={["choice-card", mode === "existing" && "choice-card--selected"]}
         onclick={() => {
           mode = "existing";
@@ -408,7 +414,7 @@
       {#if existingInspection}
         {#if existingInspection.isValidStack}
           <div class="alert-info">
-            <strong>Installation détectée ✓</strong> — Projet
+            <strong>Installation détectée</strong> — Projet
             <span class="mono">{existingInspection.composeProjectName}</span>
             ({existingInspection.hasEnv ? "fichier .env présent" : "réglages par défaut"},
             {existingInspection.backupCompetitionCount} sauvegarde(s) de compétition détectée(s)).
@@ -433,7 +439,7 @@
           disabled={!targetDir.trim()}
           onclick={() => goToStep(2)}
         >
-          Continuer →
+          Continuer
         </button>
       {:else}
         <button
@@ -448,7 +454,7 @@
     </div>
   {:else if step === 2}
     <div style="margin-bottom: 14px;">
-      <h3 style="margin-bottom: 4px;">Vérification de Docker</h3>
+      <h2 style="font-size: 1.2rem; margin-bottom: 4px;">Vérification de Docker</h2>
       <p class="field__hint">
         Docker permet de faire fonctionner Ianseo et sa base de données de façon fiable et isolée.
       </p>
@@ -501,13 +507,13 @@
       </div>
 
       {#if installingDocker && progress && progress.operation === "docker-install"}
-        <div class="card" style="margin-bottom: 14px; padding: 14px 16px;">
-          <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
-            <strong>{progress.label}</strong>
-            <span class="mono">{progress.percent} %</span>
+        <div class="progress-box" style="margin-bottom: 14px;" role="status" aria-live="polite">
+          <div class="progress-box__top">
+            <span>{progress.label}</span>
+            <span class="mono tabular">{progress.percent} %</span>
           </div>
-          <div class="progress-bar">
-            <div class="progress-bar__fill" style="width: {progress.percent}%;"></div>
+          <div class="progress-track">
+            <div class="progress-fill" style="width: {progress.percent}%;"></div>
           </div>
           <p class="field__hint" style="margin-top: 8px;">
             Ne fermez pas cette fenêtre pendant l’installation. Si une fenêtre système
@@ -520,6 +526,7 @@
         <div
           class={dockerRebootRecommended ? "alert-warning" : "alert-info"}
           style="margin-bottom: 14px;"
+          role="status"
         >
           {dockerInstallNote}
         </div>
@@ -540,7 +547,7 @@
       {/if}
 
       {#if waitingForDocker}
-        <p class="alert-info" style="margin-top: 12px;">
+        <p class="alert-info" style="margin-top: 12px;" role="status">
           Démarrage de Docker en cours… Patientez quelques instants, la détection est automatique.
         </p>
       {/if}
@@ -553,7 +560,7 @@
         disabled={installingDocker}
         onclick={() => goToStep(1)}
       >
-        ← Retour
+        Retour
       </button>
       <div class="actions-row">
         <button
@@ -570,18 +577,19 @@
           disabled={!dockerReady || installingDocker}
           onclick={() => goToStep(3)}
         >
-          Continuer →
+          Continuer
         </button>
       </div>
     </div>
   {:else if step === 3}
-    <h3 style="margin-bottom: 12px;">Accès réseau et version d’Ianseo</h3>
+    <h2 style="font-size: 1.2rem; margin-bottom: 12px;">Accès réseau et version d’Ianseo</h2>
 
     <div class="field">
       <span class="field__label">Qui doit pouvoir accéder à Ianseo ?</span>
       <div class="grid-2">
         <button
           type="button"
+          aria-pressed={settings.webBindAddress === "0.0.0.0"}
           class={["choice-card", settings.webBindAddress === "0.0.0.0" && "choice-card--selected"]}
           onclick={() => {
             settings.webBindAddress = "0.0.0.0";
@@ -597,6 +605,7 @@
 
         <button
           type="button"
+          aria-pressed={settings.webBindAddress === "127.0.0.1"}
           class={["choice-card", settings.webBindAddress === "127.0.0.1" && "choice-card--selected"]}
           onclick={() => {
             settings.webBindAddress = "127.0.0.1";
@@ -629,8 +638,8 @@
         </div>
         {#if portCheck}
           {#if portCheck.available}
-            <span class="field__hint" style="color: var(--success); font-weight: 600;">
-              ✓ Le port {portCheck.port} est disponible.
+            <span class="field__hint" style="color: var(--success-ink); font-weight: 600;">
+              Le port {portCheck.port} est disponible.
             </span>
           {:else}
             <div class="alert-warning" style="margin-top: 6px;">
@@ -664,32 +673,32 @@
     </div>
 
     <div class="field">
-      <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+      <label class="checkbox-row">
         <input type="checkbox" bind:checked={settings.ianseoAutoUpdate} />
         <span>Mettre à jour Ianseo automatiquement vers la dernière version au démarrage</span>
       </label>
       <span class="field__hint">
-        Décochez cette case si vous souhaitez figer exactement la version ci-dessus ou démarrer plus
-        vite sans connexion Internet le jour d’une compétition.
+        Laissé décoché par défaut pour figer la version et démarrer rapidement hors-ligne le jour
+        d’une compétition. Vous pourrez toujours mettre à jour manuellement depuis l’onglet Mises à jour.
       </span>
     </div>
 
     <div class="wizard-footer">
-      <button type="button" class="btn btn-secondary" onclick={() => goToStep(2)}>← Retour</button>
+      <button type="button" class="btn btn-secondary" onclick={() => goToStep(2)}>Retour</button>
       <button
         type="button"
         class="btn btn-primary"
         disabled={!portCheck?.available || settings.ianseoVersion.length !== 8}
         onclick={() => goToStep(4)}
       >
-        Continuer →
+        Continuer
       </button>
     </div>
   {:else if step === 4}
-    <h3 style="margin-bottom: 4px;">Sécurité de la base de données</h3>
+    <h2 style="font-size: 1.2rem; margin-bottom: 4px;">Sécurité de la base de données</h2>
     <p class="field__hint" style="margin-bottom: 16px;">
       Nous avons généré automatiquement des mots de passe forts et uniques pour protéger vos
-      compétitions sur le réseau local. Ils seront enregistrés uniquement sur cet ordinateur (accès
+      compétitions sur le réseau local. Ils sont enregistrés uniquement sur cet ordinateur (accès
       restreint à votre compte).
     </p>
 
@@ -727,14 +736,14 @@
     </div>
 
     <div class="wizard-footer">
-      <button type="button" class="btn btn-secondary" onclick={() => goToStep(3)}>← Retour</button>
+      <button type="button" class="btn btn-secondary" onclick={() => goToStep(3)}>Retour</button>
       <button
         type="button"
         class="btn btn-primary"
         disabled={!settings.mysqlPassword || !settings.mysqlRootPassword}
         onclick={() => goToStep(5)}
       >
-        Continuer →
+        Continuer
       </button>
     </div>
   {:else if step === 5}
@@ -744,8 +753,8 @@
           <span class="badge__dot"></span>
           Installation terminée
         </div>
-        <h3 style="font-size: 1.3rem; margin-bottom: 8px;">Ianseo est prêt à être utilisé !</h3>
-        <p style="color: var(--text-muted); margin-bottom: 20px;">
+        <h2 style="font-size: 1.35rem; margin-bottom: 8px;">Ianseo est prêt pour le tir</h2>
+        <p class="field__hint" style="margin-bottom: 20px;">
           Adresse locale : <strong class="mono">{finishedSnapshot.localUrl}</strong>
         </p>
         <div class="actions-row" style="justify-content: center;">
@@ -766,7 +775,7 @@
         </div>
       </div>
     {:else}
-      <h3 style="margin-bottom: 8px;">Prêt à démarrer votre serveur Ianseo</h3>
+      <h2 style="font-size: 1.2rem; margin-bottom: 8px;">Prêt à démarrer votre serveur Ianseo</h2>
       <p class="field__hint" style="margin-bottom: 16px;">
         Le premier démarrage prépare le serveur et télécharge Ianseo (comptez 2 à 5 minutes selon
         votre connexion Internet). Les démarrages suivants ne prendront que quelques secondes.
@@ -796,10 +805,10 @@
       </div>
 
       {#if busy && progress}
-        <div class="progress-box" style="margin-bottom: 14px;">
+        <div class="progress-box" style="margin-bottom: 14px;" role="status" aria-live="polite">
           <div class="progress-box__top">
             <span>Étape {progress.stepIndex}/{progress.totalSteps} — {progress.label}</span>
-            <span>{progress.percent} %</span>
+            <span class="mono tabular">{progress.percent} %</span>
           </div>
           <div class="progress-track">
             <div class="progress-fill" style="width: {progress.percent}%;"></div>
@@ -809,14 +818,14 @@
 
       {#if detailLines.length > 0}
         <details class="tech-details" style="margin-bottom: 14px;">
-          <summary>Voir les détails techniques du démarrage ({detailLines.length} lignes)</summary>
+          <summary>Détails techniques du démarrage ({detailLines.length} lignes)</summary>
           <pre>{detailLines.join("\n")}</pre>
         </details>
       {/if}
 
       <div class="wizard-footer">
         <button type="button" class="btn btn-secondary" disabled={busy} onclick={() => goToStep(4)}>
-          ← Retour
+          Retour
         </button>
         <button type="button" class="btn btn-success" disabled={busy} onclick={runInitialInstall}>
           {busy ? "Installation et démarrage en cours…" : "Installer et démarrer Ianseo"}

@@ -26,6 +26,7 @@ export const PROGRESS_EVENT_NAME = "stack-progress";
 export const LOG_EVENT_NAME = "log-entry";
 export const APP_UPDATE_PROGRESS_EVENT_NAME = "app-update-progress";
 export const APP_CLOSING_EVENT_NAME = "app-closing";
+export const APP_CLOSE_REQUESTED_EVENT_NAME = "app-close-requested";
 
 export async function getDefaultWorkspaceDir(): Promise<string> {
   return invoke<string>("get_default_workspace_dir");
@@ -61,6 +62,14 @@ export async function setDockerLifecyclePrefs(
 
 export async function onAppClosing(handler: (message: string) => void): Promise<UnlistenFn> {
   return listen<string>(APP_CLOSING_EVENT_NAME, (ev) => handler(ev.payload));
+}
+
+export async function onAppCloseRequested(handler: () => void): Promise<UnlistenFn> {
+  return listen(APP_CLOSE_REQUESTED_EVENT_NAME, () => handler());
+}
+
+export async function closeAppNow(stopStackAndDocker: boolean): Promise<void> {
+  return invoke<void>("close_app_now", { stopStackAndDocker });
 }
 
 export async function installDockerAutomatically(
@@ -218,6 +227,10 @@ export async function restoreCompetitionSnapshot(
   fileName: string,
 ): Promise<BackupOverview> {
   return invoke<BackupOverview>("restore_competition_snapshot", { category, fileName });
+}
+
+export async function purgeArchivedBackups(): Promise<BackupOverview> {
+  return invoke<BackupOverview>("purge_archived_backups");
 }
 
 export async function exportSqlDump(targetPath: string): Promise<SqlExportResult> {

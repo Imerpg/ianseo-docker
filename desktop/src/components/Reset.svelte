@@ -30,11 +30,17 @@
   let progress = $state<ProgressEvent | null>(null);
   let detailLines = $state<string[]>([]);
 
+  function normalizeConfirm(raw: string): string {
+    return raw
+      .trim()
+      .toUpperCase()
+      .replace(/[ÉÈÊË]/g, "E");
+  }
+
   const isBusy = $derived(busy || snapshot.activeOperation !== null);
   const dockerUnavailable = $derived(snapshot.lifecycle === "dockerUnavailable");
-  const canConfirm = $derived(
-    acknowledged && confirmWord.trim() === "REINITIALISER" && !isBusy && !dockerUnavailable,
-  );
+  const wordValid = $derived(normalizeConfirm(confirmWord) === "REINITIALISER");
+  const canConfirm = $derived(acknowledged && wordValid && !isBusy && !dockerUnavailable);
 
   onMount(() => {
     let unlisten: (() => void) | undefined;
@@ -75,31 +81,31 @@
 
 <div class="card">
   <div style="margin-bottom: 16px;">
-    <h2 style="font-size: 1.35rem; color: #991b1b; margin-bottom: 4px;">
+    <h1 style="font-size: 1.45rem; color: var(--danger-ink); margin-bottom: 4px;">
       Réinitialisation du serveur Ianseo
-    </h2>
+    </h1>
     <p class="field__hint">
-      Utilisez cette page uniquement en cas de problème grave ou pour repartir sur un serveur neuf.
-      Une sauvegarde préalable est proposée et une double confirmation est obligatoire.
+      Utilisez cette page uniquement en cas de blocage sérieux ou pour repartir sur un serveur neuf.
+      La sauvegarde préalable est bloquante si elle échoue.
     </p>
   </div>
 
   {#if outcome}
-    <div class="alert-success" style="margin-bottom: 16px;">
-      <strong>✓ Réinitialisation terminée avec succès.</strong>
+    <div class="alert-success" style="margin-bottom: 16px;" role="status">
+      <strong>Réinitialisation terminée avec succès.</strong>
       {#if outcome.safetyBackupNote}
         <div style="margin-top: 4px;">Sauvegarde de sécurité : {outcome.safetyBackupNote}.</div>
       {/if}
       {#if outcome.archivedCompetitionsDir}
-        <div style="margin-top: 4px;">
-          Vos anciennes compétitions ont été mises en sécurité dans :
+        <div style="margin-top: 6px;">
+          Vos anciennes compétitions ont été mises à l’abri dans :
           <span class="mono">{outcome.archivedCompetitionsDir}</span>
           <button
             type="button"
             class="btn-link"
             onclick={() => openLocalFolder(outcome!.archivedCompetitionsDir!)}
           >
-            Ouvrir le dossier →
+            Ouvrir le dossier
           </button>
         </div>
       {/if}
@@ -113,17 +119,17 @@
   {/if}
 
   {#if isBusy && progress}
-    <div class="progress-box" style="margin-bottom: 16px;">
+    <div class="progress-box" style="margin-bottom: 16px;" role="status" aria-live="polite">
       <div class="progress-box__top">
         <span>{progress.label}</span>
-        <span>{progress.percent} %</span>
+        <span class="mono tabular">{progress.percent} %</span>
       </div>
       <div class="progress-track">
         <div class="progress-fill" style="width: {progress.percent}%;"></div>
       </div>
       {#if detailLines.length > 0}
         <details class="tech-details" style="margin-top: 10px;">
-          <summary>Voir les détails techniques ({detailLines.length} lignes)</summary>
+          <summary>Détails techniques ({detailLines.length} lignes)</summary>
           <pre>{detailLines.join("\n")}</pre>
         </details>
       {/if}
@@ -136,75 +142,125 @@
       <button
         type="button"
         class={["choice-card", mode === "technical" && "choice-card--selected"]}
+        aria-pressed={mode === "technical"}
         disabled={isBusy}
         onclick={() => (mode = "technical")}
       >
         <span class="choice-card__title">Réinitialisation technique (garder mes compétitions)</span>
         <span class="choice-card__desc">
-          Supprime et recrée les volumes Docker (<span class="mono">down -v</span>). Vos fichiers
+          Recrée les volumes Docker (<span class="mono">down -v</span>). Vos fichiers
           <span class="mono">.ianseo</span> dans <span class="mono">backups/competitions/</span>
-          sont conservés et réimportés automatiquement au redémarrage.
+          sont conservés et réimportés au redémarrage.
         </span>
       </button>
 
       <button
         type="button"
         class={["choice-card", mode === "full" && "choice-card--danger-selected"]}
+        aria-pressed={mode === "full"}
         disabled={isBusy}
         onclick={() => (mode = "full")}
       >
         <span class="choice-card__title">Remise à zéro complète (installation vierge)</span>
         <span class="choice-card__desc">
-          Recrée un serveur totalement vide. Par sécurité, les fichiers actifs de
-          <span class="mono">backups/competitions/</span> sont déplacés vers
-          <span class="mono">backups/archived/reset_…/</span> (jamais supprimés définitivement).
+          Recrée un serveur totalement vide. Vos fichiers actifs sont déplacés dans
+          <span class="mono">backups/archived/reset_…/</span> (restaurables depuis l’onglet
+          Sauvegardes).
         </span>
       </button>
     </div>
   </div>
 
+  <!-- Tableau clair conservé / effacé -->
+  <div class="table-wrap" style="margin-bottom: 18px;">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Élément</th>
+          <th>Effet de l’option sélectionnée</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Base MySQL et fichiers web Ianseo</strong></td>
+          <td>Recréés à neuf (volumes Docker supprimés et reconstruits)</td>
+        </tr>
+        <tr>
+          <td><strong>Compétitions (.ianseo)</strong></td>
+          <td>
+            {#if mode === "technical"}
+              Conservées et réimportées automatiquement au redémarrage
+            {:else}
+              Déplacées dans <span class="mono">backups/archived/reset_…/</span> (serveur vide)
+            {/if}
+          </td>
+        </tr>
+        <tr>
+          <td><strong>Réglages (.env) et mots de passe</strong></td>
+          <td>Conservés sur cet ordinateur</td>
+        </tr>
+        <tr>
+          <td><strong>Historique et dumps SQL existants</strong></td>
+          <td>Conservés dans votre dossier <span class="mono">backups/</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
   <div class="field">
-    <span class="field__label">2. Sauvegarde de sécurité recommandée</span>
+    <span class="field__label">2. Sauvegarde de sécurité préalable</span>
     <label class="checkbox-row">
       <input type="checkbox" bind:checked={backupBefore} disabled={isBusy} />
       <span>
         Faire une sauvegarde complète avant de réinitialiser (export des compétitions
-        <span class="mono">.ianseo</span> + sauvegarde MySQL <span class="mono">pre-reset-*.sql</span>
-        dans <span class="mono">backups/</span>)
+        <span class="mono">.ianseo</span> et sauvegarde MySQL <span class="mono">pre-reset-*.sql</span>).
+        Si cette sauvegarde échoue, la réinitialisation est annulée automatiquement.
       </span>
     </label>
   </div>
 
   <section class="danger-zone">
-    <h3 style="color: #991b1b; margin-bottom: 10px;">3. Double confirmation obligatoire</h3>
+    <h2 style="font-size: 1.15rem; color: var(--danger-ink); margin-bottom: 10px;">
+      3. Double confirmation obligatoire
+    </h2>
 
     <div class="field">
       <label class="checkbox-row">
         <input type="checkbox" bind:checked={acknowledged} disabled={isBusy} />
         <span>
           {#if mode === "technical"}
-            Je comprends que les volumes serveur et base de données vont être recréés à neuf (les
-            réglages globaux hors compétitions seront réinitialisés, mes compétitions sauvegardées
-            seront réimportées).
+            Je confirme vouloir recréer les volumes serveur et base de données (mes compétitions
+            sauvegardées seront réimportées).
           {:else}
-            Je comprends que le serveur va repartir complètement à zéro sans aucune compétition
-            active (les sauvegardes seront archivées dans <span class="mono">backups/archived/</span>).
+            Je confirme vouloir repartir sur un serveur totalement vide (mes sauvegardes seront
+            archivées dans <span class="mono">backups/archived/</span>).
           {/if}
         </span>
       </label>
     </div>
 
-    <div class="field" style="max-width: 380px;">
+    <div class="field" style="max-width: 400px;">
       <label for="confirm-reset">
-        Saisissez exactement <strong class="mono">REINITIALISER</strong> pour confirmer :
+        Saisissez <strong class="mono">RÉINITIALISER</strong> (majuscules ou minuscules, avec ou
+        sans accent) :
       </label>
       <input
         id="confirm-reset"
         class="input mono"
-        placeholder="REINITIALISER"
+        placeholder="RÉINITIALISER"
         disabled={isBusy}
         bind:value={confirmWord}
       />
+      {#if confirmWord.trim().length > 0}
+        <span
+          class="field__hint"
+          style="color: {wordValid ? 'var(--success-ink)' : 'var(--danger-ink)'}; font-weight: 600;"
+        >
+          {wordValid
+            ? "Mot de confirmation reconnu."
+            : "Tapez RÉINITIALISER pour activer le bouton."}
+        </span>
+      {/if}
     </div>
 
     <button

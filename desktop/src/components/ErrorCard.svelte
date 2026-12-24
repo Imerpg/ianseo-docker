@@ -229,30 +229,39 @@
         {:else}
           <li>
             <strong>Logiciel tiers (Docker Desktop) :</strong> télécharge l’installeur officiel
-            depuis <span class="mono">desktop.docker.com</span> (édité par Docker Inc., gratuit pour
-            un usage personnel, associatif ou petit club), lance l’installation (une fenêtre Windows
-            UAC vous demandera confirmation) et démarre Docker Desktop.
+            signé depuis <span class="mono">desktop.docker.com</span> (édité par Docker Inc.), lance
+            l’installation (une fenêtre Windows UAC vous demandera confirmation) et démarre Docker
+            Desktop. Gratuit pour un usage personnel, associatif ou petite structure — vérifiez les
+            <button
+              type="button"
+              class="btn-link"
+              style="padding: 0 2px; font-size: inherit;"
+              onclick={() =>
+                openExternalUrl("https://www.docker.com/legal/docker-subscription-service-agreement/")}
+            >
+              conditions Docker Subscription Service Agreement
+            </button>.
           </li>
         {/if}
         <li>
-          <strong>Confidentialité & RGPD :</strong> <strong>Ianseo Docker</strong> ne collecte ni ne
-          transmet aucune donnée personnelle ou télémétrie. Toutes vos compétitions, noms d’archers,
-          licences et sauvegardes restent <strong>strictement en local sur cet ordinateur</strong>.
+          <strong>Confidentialité et RGPD :</strong> <strong>Ianseo Docker</strong> ne collecte ni ne
+          transmet aucune donnée personnelle ou télémétrie. Vos compétitions, noms d’archers (dont
+          mineurs), licences, photos et sauvegardes restent <strong>strictement en local sur cet ordinateur</strong>.
         </li>
         <li>
-          <strong>Connexions réseau :</strong> seule l’adresse IP publique de votre connexion est
-          visible par les serveurs officiels de téléchargement ({os === "linux"
+          <strong>Connexions réseau externes :</strong> seule l’adresse IP publique de votre connexion
+          est visible par les serveurs officiels sollicités : {os === "linux"
             ? "dépôts Ubuntu/Debian"
-            : "desktop.docker.com"}) le temps de l’installation, ainsi que par
-          <span class="mono">github.com</span> si les mises à jour automatiques de l’application restent
-          activées (désactivables à tout moment dans l’onglet <em>Mise à jour</em>).
+            : "desktop.docker.com"} pour Docker, <span class="mono">ianseo.net</span> lors du
+          téléchargement ou de la mise à jour d’Ianseo, et <span class="mono">github.com</span> si
+          vous installez des modules tiers ou laissez activée la vérification de mise à jour.
         </li>
       </ul>
 
       <label class="checkbox-row" style="margin-bottom: 12px;">
         <input type="checkbox" bind:checked={installApproved} disabled={busy} />
         <span>
-          J’ai pris connaissance des informations RGPD ci-dessus et j’autorise le téléchargement,
+          J’ai pris connaissance des informations ci-dessus et j’autorise le téléchargement,
           l’installation et le démarrage automatique de Docker sur cet ordinateur.
         </span>
       </label>
@@ -290,7 +299,9 @@
       <p class="field__hint" style="margin-bottom: 10px;">
         Votre mot de passe administrateur va être demandé par le système (<span class="mono">pkexec</span>)
         pour démarrer Docker, ajouter votre compte au groupe <span class="mono">docker</span> et
-        activer l’accès immédiat sans redémarrage. Aucune donnée n’est envoyée sur Internet.
+        activer l’accès immédiat. Note sécurité : l’appartenance au groupe <span class="mono">docker</span>
+        confère des privilèges équivalents à l’administrateur système (<span class="mono">root</span>)
+        sur cet ordinateur. Aucune donnée n’est envoyée sur Internet.
       </p>
       <label class="checkbox-row" style="margin-bottom: 12px;">
         <input type="checkbox" bind:checked={permApproved} disabled={busy} />

@@ -198,12 +198,32 @@
   }
 
   const sectionTabs: { id: SettingsSection; label: string }[] = [
-    { id: "network", label: "Accès & réseau" },
+    { id: "network", label: "Accès et réseau" },
     { id: "backups", label: "Sauvegardes auto" },
-    { id: "modules", label: "Modules complémentaires" },
+    { id: "modules", label: "Modules tiers" },
     { id: "database", label: "Base de données" },
     { id: "advanced", label: "Avancé" },
   ];
+
+  function handleSectionKeydown(event: KeyboardEvent, idx: number) {
+    let nextIdx: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIdx = (idx + 1) % sectionTabs.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIdx = (idx - 1 + sectionTabs.length) % sectionTabs.length;
+    } else if (event.key === "Home") {
+      nextIdx = 0;
+    } else if (event.key === "End") {
+      nextIdx = sectionTabs.length - 1;
+    }
+    if (nextIdx !== null) {
+      event.preventDefault();
+      const target = sectionTabs[nextIdx];
+      activeSection = target.id;
+      error = null;
+      document.getElementById(`settings-tab-${target.id}`)?.focus();
+    }
+  }
 </script>
 
 <div class="card">
@@ -211,9 +231,9 @@
     style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 16px;"
   >
     <div>
-      <h2 style="font-size: 1.35rem; margin-bottom: 4px;">Réglages de votre serveur</h2>
+      <h1 style="font-size: 1.45rem; margin-bottom: 4px;">Réglages de votre serveur</h1>
       <p class="field__hint">
-        Tous les paramètres du fichier <span class="mono">.env</span>, présentés simplement sans
+        Tous les paramètres du fichier <span class="mono">.env</span>, modifiables simplement sans
         édition manuelle.
       </p>
     </div>
@@ -227,16 +247,19 @@
   </div>
 
   <div class="subtabs" role="tablist" aria-label="Catégories de réglages">
-    {#each sectionTabs as tab}
+    {#each sectionTabs as tab, idx}
       <button
+        id={`settings-tab-${tab.id}`}
         type="button"
         role="tab"
         aria-selected={activeSection === tab.id}
+        tabindex={activeSection === tab.id ? 0 : -1}
         class={["subtab", activeSection === tab.id && "subtab--active"]}
         onclick={() => {
           activeSection = tab.id;
           error = null;
         }}
+        onkeydown={(e) => handleSectionKeydown(e, idx)}
       >
         {tab.label}
       </button>
@@ -244,8 +267,8 @@
   </div>
 
   {#if successBanner}
-    <div class="alert-success" style="margin-bottom: 16px;">
-      <strong>✓</strong> {successBanner}
+    <div class="alert-success" style="margin-bottom: 16px;" role="status">
+      {successBanner}
     </div>
   {/if}
 
@@ -266,10 +289,10 @@
   {/if}
 
   {#if busy && progress}
-    <div class="progress-box" style="margin-bottom: 16px;">
+    <div class="progress-box" style="margin-bottom: 16px;" role="status" aria-live="polite">
       <div class="progress-box__top">
         <span>{progress.label}</span>
-        <span>{progress.percent} %</span>
+        <span class="mono tabular">{progress.percent} %</span>
       </div>
       <div class="progress-track">
         <div class="progress-fill" style="width: {progress.percent}%;"></div>
@@ -283,6 +306,7 @@
       <div class="grid-2">
         <button
           type="button"
+          aria-pressed={draft.webBindAddress === "0.0.0.0"}
           class={["choice-card", draft.webBindAddress === "0.0.0.0" && "choice-card--selected"]}
           onclick={() => (draft.webBindAddress = "0.0.0.0")}
         >
@@ -295,6 +319,7 @@
 
         <button
           type="button"
+          aria-pressed={draft.webBindAddress === "127.0.0.1"}
           class={["choice-card", draft.webBindAddress === "127.0.0.1" && "choice-card--selected"]}
           onclick={() => (draft.webBindAddress = "127.0.0.1")}
         >
@@ -325,8 +350,8 @@
       </span>
       {#if portCheck}
         {#if portCheck.available}
-          <span class="field__hint" style="color: var(--success); font-weight: 600;">
-            ✓ Port {portCheck.port} disponible.
+          <span class="field__hint" style="color: var(--success-ink); font-weight: 600;">
+            Port {portCheck.port} disponible.
           </span>
         {:else}
           <div class="alert-warning" style="margin-top: 6px;">
@@ -347,10 +372,10 @@
     </div>
 
     <div
-      class="card"
-      style="margin-top: 20px; padding: 14px 16px; background: var(--surface);"
+      class="subcard"
+      style="margin-top: 20px;"
     >
-      <h4 style="margin-bottom: 6px;">Comportement de Docker (mode novice / avancé)</h4>
+      <h2 style="font-size: 1.05rem; margin-bottom: 6px;">Comportement à l’ouverture et à la fermeture</h2>
       <p class="field__hint" style="margin-bottom: 12px;">
         Ces préférences sont enregistrées immédiatement et ne nécessitent pas de redémarrer Ianseo.
       </p>
@@ -380,8 +405,8 @@
               updateDockerLifecycle(snapshot.autoStartDockerConsent, !snapshot.stopDockerOnExit)}
           />
           <span>
-            <strong>Mode novice :</strong> arrêter Ianseo et fermer Docker quand je quitte cette
-            application (libère la mémoire ; ne coupe jamais Docker si d’autres conteneurs tournent)
+            Arrêter automatiquement Ianseo et Docker sans demander confirmation quand je ferme cette
+            fenêtre (décoché par défaut pour éviter de couper une compétition en cours)
           </span>
         </label>
       </div>
@@ -530,7 +555,7 @@
               class="btn-link"
               onclick={() => openExternalUrl(mod.readmeUrl)}
             >
-              Documentation ↗
+              Documentation
             </button>
           </div>
         </div>
