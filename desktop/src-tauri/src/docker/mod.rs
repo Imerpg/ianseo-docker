@@ -205,6 +205,19 @@ fn can_auto_install_docker() -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn wsl_docker_desktop_exe() -> Option<PathBuf> {
+    if !is_wsl_linux() {
+        return None;
+    }
+    let candidate = PathBuf::from("/mnt/c/Program Files/Docker/Docker/Docker Desktop.exe");
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 fn can_launch_docker_desktop() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -224,11 +237,15 @@ fn can_launch_docker_desktop() -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        !is_wsl_linux() && linux_binary_exists("pkexec") && linux_binary_exists("systemctl")
+        if is_wsl_linux() {
+            wsl_docker_desktop_exe().is_some()
+        } else {
+            linux_binary_exists("pkexec") && linux_binary_exists("systemctl")
+        }
     }
 }
 
-/// Attempt to start Docker Desktop (Windows/macOS) or the systemd Docker service (Linux via pkexec).
+/// Attempt to start Docker Desktop (Windows/macOS/WSL2) or the systemd Docker service (Linux via pkexec).
 pub async fn launch_docker_desktop() -> Result<(), AppError> {
     #[cfg(target_os = "macos")]
     {
@@ -267,7 +284,18 @@ pub async fn launch_docker_desktop() -> Result<(), AppError> {
     }
     #[cfg(target_os = "linux")]
     {
-        if !is_wsl_linux() && linux_binary_exists("pkexec") && linux_binary_exists("systemctl") {
+        if is_wsl_linux() {
+            if let Some(exe) = wsl_docker_desktop_exe() {
+                Command::new(exe)
+                    .spawn()
+                    .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
+                return Ok(());
+            }
+            return Err(AppError::docker_stopped(Some(
+                "Docker Desktop.exe introuvable dans C:\\Program Files\\Docker\\Docker.".to_string(),
+            )));
+        }
+        if linux_binary_exists("pkexec") && linux_binary_exists("systemctl") {
             let out = Command::new("pkexec")
                 .args(["systemctl", "enable", "--now", "docker"])
                 .output()
@@ -287,6 +315,102 @@ pub async fn launch_docker_desktop() -> Result<(), AppError> {
             "Sur Linux, démarrez le service Docker avec : sudo systemctl enable --now docker"
                 .to_string(),
         )))
+    }
+}
+
+/// Gracefully stop the Ianseo Compose stack and close Docker Desktop when the user closes
+/// the app in novice mode (`stop_docker_on_exit == true`), ONLY if no unrelated containers remain.
+pub async fn shutdown_managed_docker_on_exit(
+    custom_docker_path: Option<&str>,
+    workspace_dir: Option<&Path>,
+) {
+    let Some(docker_bin) = locate_docker_binary(custom_docker_path) else {
+        return;
+    };
+
+    if let Some(ws) = workspace_dir {
+        if ws.join("docker-compose.yml").is_file() {
+            let mut stop_cmd = Command::new(&docker_bin);
+            configure_command(&mut stop_cmd);
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                stop_cmd
+                    .current_dir(ws)
+                    .args(["compose", "stop"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status(),
+            )
+            .await;
+        }
+    }
+
+    // Never close Docker Desktop if another non-Ianseo container is still running!
+    let mut ps_cmd = Command::new(&docker_bin);
+    configure_command(&mut ps_cmd);
+    let remaining = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        ps_cmd.args(["ps", "-q"]).output(),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    .unwrap_or_default();
+
+    if !remaining.is_empty() {
+        return;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        for proc_name in ["Docker Desktop.exe", "com.docker.backend.exe"] {
+            let mut kill_cmd = Command::new("taskkill");
+            configure_command(&mut kill_cmd);
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                kill_cmd
+                    .args(["/IM", proc_name, "/T", "/F"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status(),
+            )
+            .await;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            Command::new("osascript")
+                .args(["-e", "quit app \"Docker\""])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status(),
+        )
+        .await;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if wsl_docker_desktop_exe().is_some() {
+            let taskkill = Path::new("/mnt/c/Windows/System32/taskkill.exe");
+            if taskkill.is_file() {
+                for proc_name in ["Docker Desktop.exe", "com.docker.backend.exe"] {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(3),
+                        Command::new(taskkill)
+                            .args(["/IM", proc_name, "/T", "/F"])
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status(),
+                    )
+                    .await;
+                }
+            }
+        }
     }
 }
 
