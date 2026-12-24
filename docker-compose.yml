@@ -11,7 +11,7 @@ services:
       DB_HOST: ${DB_HOST:-db}
       MYSQL_SSL_SKIP: ${MYSQL_SSL_SKIP:-1}
       IANSEO_URL: ${IANSEO_URL:-http://localhost/ianseo/Update/index-action.php}
-      IANSEO_AUTO_UPDATE: ${IANSEO_AUTO_UPDATE:-1}
+      IANSEO_AUTO_UPDATE: ${IANSEO_AUTO_UPDATE:-0}
       IANSEO_UPDATE_USER: ${IANSEO_UPDATE_USER:-}
       IANSEO_UPDATE_PASS: ${IANSEO_UPDATE_PASS:-}
       IANSEO_UPDATE_FORCE: ${IANSEO_UPDATE_FORCE:-0}
@@ -24,7 +24,7 @@ services:
       IANSEO_AUTO_IMPORT: ${IANSEO_AUTO_IMPORT:-1}
       IANSEO_IMPORT_OVERWRITE: ${IANSEO_IMPORT_OVERWRITE:-0}
     ports:
-      - "${WEB_BIND_ADDRESS:-0.0.0.0}:${WEB_PORT:-80}:80"
+      - "${WEB_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-80}:80"
     volumes:
       - web_volume:/var/www/html/
       - ${IANSEO_BACKUP_DIR:-./backups}:/backups

@@ -58,7 +58,7 @@ CONFIG_FILE="$INSTALL_DIR/Common/config.inc.php"
 DB_HOST="${DB_HOST:-db}"
 MYSQL_SSL_SKIP="${MYSQL_SSL_SKIP:-1}"
 IANSEO_URL="${IANSEO_URL:-http://localhost/ianseo/Update/index-action.php}"
-IANSEO_AUTO_UPDATE="${IANSEO_AUTO_UPDATE:-1}"
+IANSEO_AUTO_UPDATE="${IANSEO_AUTO_UPDATE:-0}"
 IANSEO_UPDATE_USER="${IANSEO_UPDATE_USER:-}"
 IANSEO_UPDATE_PASS="${IANSEO_UPDATE_PASS:-}"
 IANSEO_UPDATE_FORCE="${IANSEO_UPDATE_FORCE:-0}"
@@ -622,9 +622,11 @@ backup_before_update()
     if [ "${comp_count:-0}" -gt 0 ] 2>/dev/null; then
         notify "INFO" "backup_before_update" "backing up ${comp_count} competition(s) before Ianseo update..."
         if ! "$BACKUP_CMD" export --no-archive --quiet-unchanged --reason=pre-update; then
-            notify "WARN" "backup_before_update" "pre-update competition backup failed — continuing with update"
+            notify "ERROR" "backup_before_update" "pre-update competition backup failed — aborting automatic update to protect data"
+            return 1
         fi
     fi
+    return 0
 }
 
 # ------------------------------------------------------------
@@ -726,16 +728,19 @@ until curl -fsS --connect-timeout 2 --max-time 5 -o /dev/null "http://localhost/
 done
 notify "OK" "main (startup)" "web server is up"
 
-# Run the update unless disabled (e.g., offline competition mode)
+# Run the update unless disabled (default: 0, respects pinned IANSEO_VERSION and offline mode)
 if [ "$IANSEO_AUTO_UPDATE" = "1" ]; then
-    backup_before_update
-    if doUpdate "$IANSEO_UPDATE_FORCE"; then
-        # Re-harden permissions (official updater sets 0666/0777) and clear OPcache
-        harden_permissions 1
-        apache2ctl graceful > /dev/null 2>&1 || true
+    if backup_before_update; then
+        if doUpdate "$IANSEO_UPDATE_FORCE"; then
+            # Re-harden permissions (official updater sets 0666/0777) and clear OPcache
+            harden_permissions 1
+            apache2ctl graceful > /dev/null 2>&1 || true
+        else
+            notify "WARN" "main (update)" "Ianseo update failed — re-hardening permissions and continuing"
+            harden_permissions 1
+        fi
     else
-        notify "WARN" "main (update)" "Ianseo update failed — container continues anyway"
-        harden_permissions 0
+        notify "WARN" "main (update)" "skipping Ianseo update because pre-update backup failed"
     fi
 else
     notify "INFO" "main (update)" "IANSEO_AUTO_UPDATE=${IANSEO_AUTO_UPDATE}, skipping automatic update"

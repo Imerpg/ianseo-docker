@@ -26,9 +26,9 @@ RUN install-php-extensions \
 # Apply Ianseo PHP overrides
 COPY web/php.ini /usr/local/etc/php/conf.d/99-ianseo.ini
 
-# Configure Apache (enable headers, deflate, expires and load config after security.conf)
+# Configure Apache (enable headers, deflate, expires, rewrite and load config after security.conf)
 COPY web/ianseo.conf /etc/apache2/conf-available/z-ianseo.conf
-RUN a2enmod headers deflate expires && a2enconf z-ianseo
+RUN a2enmod headers deflate expires rewrite && a2enconf z-ianseo
 
 # Entrypoint and competition backup/import tools
 COPY web/web_prep.sh /usr/local/bin/web_prep.sh
