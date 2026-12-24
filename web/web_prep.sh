@@ -49,7 +49,11 @@ if [ "$MYSQL_PASSWORD" = "ianseo" ]; then
 fi
 
 IANSEO_ZIP="/tmp/Ianseo_${IANSEO_VERSION}.zip"
+DEFAULT_IANSEO_20250210_SHA256="a70a4acc1aebb1f9d01860e5e5dc15bcc949cf4488f1c44f72cc1a57d528f341"
 IANSEO_ZIP_SHA256="${IANSEO_ZIP_SHA256:-}"
+if [ -z "$IANSEO_ZIP_SHA256" ] && [ "$IANSEO_VERSION" = "20250210" ]; then
+    IANSEO_ZIP_SHA256="$DEFAULT_IANSEO_20250210_SHA256"
+fi
 INSTALL_DIR="/var/www/html/ianseo"
 EXTRACTED_MARKER="$INSTALL_DIR/.ianseo_extracted"
 READY_FILE="/tmp/ianseo.ready"
@@ -67,10 +71,11 @@ IANSEO_MODULES="${IANSEO_MODULES:-none}"
 IANSEO_MODULES_LANG="${IANSEO_MODULES_LANG:-fr}"
 CUSTOM_DIR="$INSTALL_DIR/Modules/Custom"
 MODULES_MARKER="$CUSTOM_DIR/.installed_modules"
-# Pinned commit SHA and expected SHA-256 of Steph-Krs/IanseoModules install.sh
-MODULES_INSTALL_REF="${IANSEO_MODULES_REF:-01774ecd34bd8fd5e9545995a3fa3464f411b336}"
-MODULES_INSTALL_SHA256="${IANSEO_MODULES_SHA256:-68bd473e4c6c48e1f2fbacc118f9dd6ae6df89256e1ebf03e53042ce30e6f22f}"
-MODULES_INSTALL_URL="https://raw.githubusercontent.com/Steph-Krs/IanseoModules/${MODULES_INSTALL_REF}/install.sh"
+# Pinned immutable commit tarball and expected SHA-256 of Steph-Krs/IanseoModules
+# (downloads the pinned commit archive directly — never executes remote install.sh or mutable main)
+MODULES_TARBALL_REF="${IANSEO_MODULES_REF:-01774ecd34bd8fd5e9545995a3fa3464f411b336}"
+MODULES_TARBALL_SHA256="${IANSEO_MODULES_SHA256:-b90a5bfc579c55d250051d362accef55920cbf5796541f201c5ba0a7df1f4872}"
+MODULES_TARBALL_URL="https://github.com/Steph-Krs/IanseoModules/archive/${MODULES_TARBALL_REF}.tar.gz"
 
 BACKUP_CMD="/usr/local/bin/ianseo-backup"
 IANSEO_BACKUP_ENABLED="${IANSEO_BACKUP_ENABLED:-1}"
@@ -542,14 +547,20 @@ doUpdate()
 #    - skipped if IANSEO_MODULES=none (default)
 #    - tracks installed selection in .installed_modules so adding
 #      or switching modules in .env works without manual cleanup
-#    - downloads from pinned commit SHA, verifies SHA-256,
-#      and executes as www-data (non-root)
+#    - downloads the pinned commit tarball directly, verifies its
+#      SHA-256 checksum, and copies selected modules preserving
+#      any existing module.json (no unverified remote script)
 #    - non-fatal: a failure here must not block the container
 # ------------------------------------------------------------
 install_modules()
 {
     if [ "$IANSEO_MODULES" = "none" ]; then
         notify "INFO" "install_modules" "IANSEO_MODULES=none, skipping"
+        return 0
+    fi
+
+    if ! [[ "$IANSEO_MODULES" =~ ^[A-Za-z0-9_]+$ ]]; then
+        notify "WARN" "install_modules" "invalid IANSEO_MODULES value '${IANSEO_MODULES}' — skipping"
         return 0
     fi
 
@@ -562,45 +573,100 @@ install_modules()
     command -v tar       > /dev/null 2>&1 || { notify "WARN" "install_modules" "tar is not installed"; return 0; }
     command -v sha256sum > /dev/null 2>&1 || { notify "WARN" "install_modules" "sha256sum is not installed"; return 0; }
 
-    notify "INFO" "install_modules" "installing modules '${IANSEO_MODULES}' into ${CUSTOM_DIR}..."
+    notify "INFO" "install_modules" "installing modules '${IANSEO_MODULES}' (${IANSEO_MODULES_LANG}) into ${CUSTOM_DIR}..."
     if ! mkdir -p "$CUSTOM_DIR" || ! chown www-data:www-data "$CUSTOM_DIR"; then
         notify "WARN" "install_modules" "cannot prepare ${CUSTOM_DIR}"
         return 0
     fi
 
-    local installer="/tmp/ianseo_modules_install.sh"
-    if ! curl -fsSL --connect-timeout 15 --max-time 60 "$MODULES_INSTALL_URL" -o "$installer" || [ ! -s "$installer" ]; then
-        notify "WARN" "install_modules" "could not download the modules installer"
-        rm -f "$installer"
+    local work_dir
+    work_dir="$(mktemp -d /tmp/ianseo_modules.XXXXXX)"
+    local tarball="${work_dir}/modules.tar.gz"
+
+    if ! curl -fsSL --connect-timeout 15 --max-time 120 "$MODULES_TARBALL_URL" -o "$tarball" || [ ! -s "$tarball" ]; then
+        notify "WARN" "install_modules" "could not download pinned modules archive (${MODULES_TARBALL_REF})"
+        rm -rf "$work_dir"
         return 0
     fi
 
-    if [ -n "$MODULES_INSTALL_SHA256" ]; then
-        if ! printf '%s  %s\n' "$MODULES_INSTALL_SHA256" "$installer" | sha256sum -c - > /dev/null 2>&1; then
-            notify "WARN" "install_modules" "SHA-256 checksum mismatch for modules installer — aborting module install"
-            rm -f "$installer"
+    if [ -n "$MODULES_TARBALL_SHA256" ]; then
+        if ! printf '%s  %s\n' "$MODULES_TARBALL_SHA256" "$tarball" | sha256sum -c - > /dev/null 2>&1; then
+            notify "WARN" "install_modules" "SHA-256 checksum mismatch for modules archive — aborting module install"
+            rm -rf "$work_dir"
             return 0
         fi
+        notify "OK" "install_modules" "modules archive SHA-256 verified"
     fi
 
-    chmod 0644 "$installer"
-    # shellcheck disable=SC2016
-    if ! su -s /bin/bash www-data -c 'IANSEO_LANG="$1" bash "$2" "$3" "$4" < /dev/null' _ \
-        "$IANSEO_MODULES_LANG" "$installer" "$IANSEO_MODULES" "$CUSTOM_DIR"; then
-        notify "WARN" "install_modules" "module installation failed — continuing without modules"
-        rm -f "$installer"
+    if ! tar -xzf "$tarball" -C "$work_dir"; then
+        notify "WARN" "install_modules" "failed to extract modules archive"
+        rm -rf "$work_dir"
         return 0
     fi
-    rm -f "$installer"
+
+    local src_dir
+    src_dir="$(find "$work_dir" -maxdepth 1 -mindepth 1 -type d -name 'IanseoModules-*' | head -n 1)"
+    if [ -z "$src_dir" ] || [ ! -d "$src_dir" ]; then
+        notify "WARN" "install_modules" "invalid modules archive layout"
+        rm -rf "$work_dir"
+        return 0
+    fi
+
+    local selected=()
+    if [ "$IANSEO_MODULES" = "all" ] || [ "$IANSEO_MODULES" = "tous" ]; then
+        local d mod_name
+        while IFS= read -r d; do
+            mod_name="$(basename "$d")"
+            selected+=("$mod_name")
+        done < <(find "$src_dir" -maxdepth 1 -mindepth 1 -type d ! -name '_*' ! -name '.*' ! -name 'tests' | sort)
+    elif [ -d "${src_dir}/${IANSEO_MODULES}" ]; then
+        selected=("$IANSEO_MODULES")
+    else
+        notify "WARN" "install_modules" "unknown module '${IANSEO_MODULES}' in pinned archive — skipping"
+        rm -rf "$work_dir"
+        return 0
+    fi
+
+    if [ "${#selected[@]}" -eq 0 ]; then
+        notify "WARN" "install_modules" "no modules found to install"
+        rm -rf "$work_dir"
+        return 0
+    fi
+
+    local copy_targets=()
+    if [ -d "${src_dir}/_shared" ]; then
+        copy_targets+=("_shared")
+    fi
+    copy_targets+=("${selected[@]}")
+
+    local name keep_json
+    for name in "${copy_targets[@]}"; do
+        keep_json=""
+        if [ -f "${CUSTOM_DIR}/${name}/module.json" ]; then
+            keep_json="${work_dir}/${name}.module.json.keep"
+            cp "${CUSTOM_DIR}/${name}/module.json" "$keep_json"
+        fi
+        mkdir -p "${CUSTOM_DIR}/${name}"
+        if ! cp -a "${src_dir}/${name}/." "${CUSTOM_DIR}/${name}/"; then
+            notify "WARN" "install_modules" "failed to copy module '${name}'"
+            rm -rf "$work_dir"
+            return 0
+        fi
+        if [ -n "$keep_json" ] && [ -f "$keep_json" ]; then
+            cp "$keep_json" "${CUSTOM_DIR}/${name}/module.json"
+        fi
+    done
+
+    rm -rf "$work_dir"
 
     if [ ! -d "$CUSTOM_DIR/_shared" ]; then
-        notify "WARN" "install_modules" "installer finished but ${CUSTOM_DIR}/_shared is missing"
+        notify "WARN" "install_modules" "extraction finished but ${CUSTOM_DIR}/_shared is missing"
         return 0
     fi
 
     printf '%s\n' "$IANSEO_MODULES" > "$MODULES_MARKER"
     NEEDS_PERMISSIONS=1
-    notify "OK" "install_modules" "modules installed"
+    notify "OK" "install_modules" "modules installed (${selected[*]})"
 }
 
 # ------------------------------------------------------------
