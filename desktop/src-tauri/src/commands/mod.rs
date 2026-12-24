@@ -144,6 +144,8 @@ async fn build_dashboard_snapshot(state: &AppRuntimeState) -> DashboardSnapshot 
         lan_addresses,
         last_error: effective_error,
         auto_update_app: prefs.auto_update_app,
+        auto_start_docker_consent: prefs.auto_start_docker_consent,
+        stop_docker_on_exit: prefs.stop_docker_on_exit,
     }
 }
 
@@ -174,6 +176,39 @@ pub async fn check_docker_status(state: State<'_, AppRuntimeState>) -> Result<Do
 #[tauri::command]
 pub async fn launch_docker() -> Result<(), AppError> {
     launch_docker_desktop().await
+}
+
+/// Launch Docker after explicit user consent, optionally remembering consent so future app
+/// openings start Docker automatically without prompting again.
+#[tauri::command]
+pub async fn launch_docker_with_consent(
+    remember_consent: bool,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DockerDiagnostics, AppError> {
+    if remember_consent {
+        let mut prefs = state.preferences.write().await;
+        prefs.auto_start_docker_consent = true;
+        save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
+    }
+    launch_docker_desktop().await?;
+    let custom = state.preferences.read().await.custom_docker_path.clone();
+    Ok(check_docker(custom.as_deref()).await)
+}
+
+/// Update Docker lifecycle preferences (auto-start with consent on open, and novice auto-stop on close).
+#[tauri::command]
+pub async fn set_docker_lifecycle_prefs(
+    auto_start_docker_consent: bool,
+    stop_docker_on_exit: bool,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    {
+        let mut prefs = state.preferences.write().await;
+        prefs.auto_start_docker_consent = auto_start_docker_consent;
+        prefs.stop_docker_on_exit = stop_docker_on_exit;
+        save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
+    }
+    Ok(build_dashboard_snapshot(&state).await)
 }
 
 /// Download, install, and start Docker automatically ONLY after explicit user & RGPD approval.
@@ -302,6 +337,7 @@ pub async fn setup_new_workspace(
         let mut prefs = state.preferences.write().await;
         prefs.workspace_path = Some(target.display().to_string());
         prefs.adopted_existing = false;
+        prefs.stop_docker_on_exit = true;
         prefs.deployed_stack_hash = Some(report.stack_hash);
         save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
     }
@@ -327,6 +363,7 @@ pub async fn adopt_workspace(
         let mut prefs = state.preferences.write().await;
         prefs.workspace_path = Some(dir.display().to_string());
         prefs.adopted_existing = true;
+        prefs.stop_docker_on_exit = false;
         save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
     }
 

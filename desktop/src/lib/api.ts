@@ -25,6 +25,7 @@ import type {
 export const PROGRESS_EVENT_NAME = "stack-progress";
 export const LOG_EVENT_NAME = "log-entry";
 export const APP_UPDATE_PROGRESS_EVENT_NAME = "app-update-progress";
+export const APP_CLOSING_EVENT_NAME = "app-closing";
 
 export async function getDefaultWorkspaceDir(): Promise<string> {
   return invoke<string>("get_default_workspace_dir");
@@ -40,6 +41,26 @@ export async function checkDockerStatus(): Promise<DockerDiagnostics> {
 
 export async function launchDockerDesktop(): Promise<void> {
   return invoke<void>("launch_docker");
+}
+
+export async function launchDockerWithConsent(
+  rememberConsent: boolean,
+): Promise<DockerDiagnostics> {
+  return invoke<DockerDiagnostics>("launch_docker_with_consent", { rememberConsent });
+}
+
+export async function setDockerLifecyclePrefs(
+  autoStartDockerConsent: boolean,
+  stopDockerOnExit: boolean,
+): Promise<DashboardSnapshot> {
+  return invoke<DashboardSnapshot>("set_docker_lifecycle_prefs", {
+    autoStartDockerConsent,
+    stopDockerOnExit,
+  });
+}
+
+export async function onAppClosing(handler: (message: string) => void): Promise<UnlistenFn> {
+  return listen<string>(APP_CLOSING_EVENT_NAME, (ev) => handler(ev.payload));
 }
 
 export async function installDockerAutomatically(

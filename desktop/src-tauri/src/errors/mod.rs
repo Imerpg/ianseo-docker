@@ -233,6 +233,8 @@ pub fn classify_docker_error(
         || lower.contains("open //./pipe/docker_engine")
         || lower.contains("dockerdesktoplinuxengine")
         || lower.contains("error during connect")
+        || lower.contains("could not be found in this wsl 2 distro")
+        || lower.contains("activate the wsl integration in docker desktop")
         || lower.contains("wsl") && lower.contains("not running")
     {
         return AppError::docker_stopped(details);
@@ -440,5 +442,17 @@ mod tests {
         let net = classify_docker_error("curl: (6) Could not resolve host: ianseo.net", None, None, &[]);
         assert_eq!(net.kind, ErrorKind::NetworkOffline);
         assert_eq!(net.remediation, RemediationKind::EnableOfflineMode);
+    }
+
+    #[test]
+    fn classifies_wsl2_docker_desktop_closed_stub() {
+        let err = classify_docker_error(
+            "The command 'docker' could not be found in this WSL 2 distro.\nWe recommend to activate the WSL integration in Docker Desktop settings.",
+            None,
+            None,
+            &[],
+        );
+        assert_eq!(err.kind, ErrorKind::DockerStopped);
+        assert_eq!(err.remediation, RemediationKind::StartDockerDesktop);
     }
 }

@@ -7,6 +7,8 @@
     downloadAppUpdate,
     getAppVersion,
     getDashboardSnapshot,
+    launchDockerWithConsent,
+    onAppClosing,
     onAppUpdateProgress,
     resetWorkspaceSelection,
   } from "./lib/api";
@@ -41,8 +43,25 @@
   let autoInstallSeconds = $state<number | null>(null);
   let countdownTimer: number | null = null;
 
+  // Docker auto-start with consent & novice exit closing state
+  let closingMessage = $state<string | null>(null);
+  let dockerPromptDismissed = $state(false);
+  let rememberDockerConsent = $state(false);
+  let autoStartingDocker = $state(false);
+  let dockerStartError = $state<string | null>(null);
+  let attemptedAutoStartOnBoot = false;
+
   const showWizard = $derived(
     snapshot !== null && (snapshot.lifecycle === "unconfigured" || !snapshot.workspace?.isValidStack),
+  );
+
+  const dockerClosedAndLaunchable = $derived(
+    Boolean(
+      snapshot &&
+        snapshot.docker.dockerFound &&
+        !snapshot.docker.daemonRunning &&
+        snapshot.docker.canLaunchDesktop,
+    ),
   );
 
   function cancelAutoInstallCountdown() {
@@ -92,6 +111,27 @@
     }, 1000);
   }
 
+  async function startDockerAndPoll(remember: boolean) {
+    if (autoStartingDocker) return;
+    autoStartingDocker = true;
+    dockerStartError = null;
+    try {
+      await launchDockerWithConsent(remember);
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        await refreshSnapshot();
+        if (snapshot?.docker.daemonRunning) {
+          dockerPromptDismissed = false;
+          break;
+        }
+      }
+    } catch (e) {
+      dockerStartError = normalizeAppError(e).message;
+    } finally {
+      autoStartingDocker = false;
+    }
+  }
+
   async function runBackgroundAutoUpdateCheck() {
     if (snapshot?.settings.ianseoAutoUpdate === false) return;
     try {
@@ -126,6 +166,16 @@
       if (snapshot.activeOperation !== null && countdownTimer !== null) {
         cancelAutoInstallCountdown();
       }
+      if (
+        !attemptedAutoStartOnBoot &&
+        snapshot.autoStartDockerConsent &&
+        snapshot.docker.dockerFound &&
+        !snapshot.docker.daemonRunning &&
+        snapshot.docker.canLaunchDesktop
+      ) {
+        attemptedAutoStartOnBoot = true;
+        startDockerAndPoll(true);
+      }
     } catch (e) {
       initError = normalizeAppError(e);
     } finally {
@@ -146,11 +196,18 @@
 
   onMount(() => {
     let unlistenUpdate: (() => void) | undefined;
+    let unlistenClosing: (() => void) | undefined;
 
     onAppUpdateProgress((ev) => {
       updateProgress = ev;
     }).then((fn) => {
       unlistenUpdate = fn;
+    });
+
+    onAppClosing((msg) => {
+      closingMessage = msg;
+    }).then((fn) => {
+      unlistenClosing = fn;
     });
 
     getAppVersion()
@@ -171,6 +228,7 @@
       window.clearInterval(timer);
       cancelAutoInstallCountdown();
       if (unlistenUpdate) unlistenUpdate();
+      if (unlistenClosing) unlistenClosing();
     };
   });
 </script>
@@ -225,6 +283,76 @@
       {/if}
     </div>
   </header>
+
+  {#if closingMessage}
+    <div
+      class="card"
+      style="margin: 12px 24px 0; padding: 14px 16px; border-color: var(--primary); background: var(--surface);"
+      role="status"
+    >
+      <strong>{closingMessage}</strong>
+      <span class="field__hint" style="margin-left: 8px;">
+        La fenêtre se fermera automatiquement dans quelques secondes (mode novice).
+      </span>
+    </div>
+  {/if}
+
+  {#if dockerClosedAndLaunchable && !dockerPromptDismissed && !closingMessage}
+    <div
+      class="card"
+      style="margin: 12px 24px 0; padding: 14px 16px; border-color: var(--warning); background: var(--surface);"
+      role="status"
+    >
+      {#if autoStartingDocker}
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <span class="badge badge--busy"><span class="badge__dot"></span>Démarrage de Docker…</span>
+          <span>
+            Ouverture de Docker en cours — la détection est automatique, patientez quelques
+            instants.
+          </span>
+        </div>
+      {:else}
+        <div
+          style="display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap;"
+        >
+          <div style="flex: 1; min-width: 260px;">
+            <strong>Docker n’est pas ouvert</strong>
+            <p class="field__hint" style="margin: 4px 0 8px;">
+              Ianseo a besoin que Docker soit actif pour fonctionner. Autorisez-vous Ianseo Docker à
+              l’ouvrir automatiquement pour vous ?
+            </p>
+            <label class="checkbox-row">
+              <input type="checkbox" bind:checked={rememberDockerConsent} />
+              <span>
+                Toujours démarrer automatiquement Docker à l’ouverture d’Ianseo Docker
+              </span>
+            </label>
+            {#if dockerStartError}
+              <p class="field__hint" style="color: var(--danger); margin-top: 6px;">
+                {dockerStartError}
+              </p>
+            {/if}
+          </div>
+          <div class="actions-row" style="margin: 0; align-self: center;">
+            <button
+              type="button"
+              class="btn btn-primary"
+              onclick={() => startDockerAndPoll(rememberDockerConsent)}
+            >
+              Démarrer Docker maintenant
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary"
+              onclick={() => (dockerPromptDismissed = true)}
+            >
+              Pas maintenant
+            </button>
+          </div>
+        </div>
+      {/if}
+    </div>
+  {/if}
 
   {#if availableUpdate?.status === "ready" && availableUpdate.availableVersion && !updateDismissed}
     <div

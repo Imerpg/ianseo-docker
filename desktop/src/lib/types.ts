@@ -180,6 +180,8 @@ export interface DashboardSnapshot {
   lanAddresses: LanAddress[];
   lastError: AppError | null;
   autoUpdateApp: boolean;
+  autoStartDockerConsent: boolean;
+  stopDockerOnExit: boolean;
 }
 
 export interface GeneratedPasswords {

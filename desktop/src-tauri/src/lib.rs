@@ -9,7 +9,8 @@ pub mod state;
 pub mod workspace;
 
 use std::path::PathBuf;
-use tauri::Manager;
+use std::sync::atomic::Ordering;
+use tauri::{Emitter, Manager};
 
 use crate::state::AppRuntimeState;
 use crate::workspace::{load_preferences_from, preferences_file_path};
@@ -63,11 +64,49 @@ pub fn run() {
             app.manage(AppRuntimeState::new(prefs, embedded_dir));
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app_handle = window.app_handle().clone();
+                let state = app_handle.state::<AppRuntimeState>();
+                let prefs_snapshot = state.preferences.try_read().ok().map(|p| p.clone());
+                let should_stop = prefs_snapshot
+                    .as_ref()
+                    .map(|p| p.stop_docker_on_exit)
+                    .unwrap_or(false);
+                if should_stop && !state.is_closing.swap(true, Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = app_handle.emit(
+                        "app-closing",
+                        "Arrêt sécurisé d'Ianseo et de Docker en cours…",
+                    );
+                    let custom_path = prefs_snapshot
+                        .as_ref()
+                        .and_then(|p| p.custom_docker_path.clone());
+                    let ws_path = prefs_snapshot
+                        .as_ref()
+                        .and_then(|p| p.workspace_path.as_deref())
+                        .map(PathBuf::from);
+                    tauri::async_runtime::spawn(async move {
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(15),
+                            crate::docker::shutdown_managed_docker_on_exit(
+                                custom_path.as_deref(),
+                                ws_path.as_deref(),
+                            ),
+                        )
+                        .await;
+                        app_handle.exit(0);
+                    });
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::get_default_workspace_dir,
             commands::inspect_workspace_dir,
             commands::check_docker_status,
             commands::launch_docker,
+            commands::launch_docker_with_consent,
+            commands::set_docker_lifecycle_prefs,
             commands::install_docker_automatically,
             commands::fix_docker_linux_permissions,
             commands::check_port_availability,

@@ -9,6 +9,7 @@
     pickFolder,
     rotateDatabasePasswords,
     saveEnvSettings,
+    setDockerLifecyclePrefs,
   } from "../lib/api";
   import {
     normalizeAppError,
@@ -38,6 +39,7 @@
   let portCheck = $state<PortCheckResult | null>(null);
 
   let busy = $state(false);
+  let savingLifecyclePref = $state(false);
   let error = $state<AppError | null>(null);
   let successBanner = $state<string | null>(null);
   let progress = $state<ProgressEvent | null>(null);
@@ -47,6 +49,19 @@
   let newMysqlPassword = $state("");
   let newRootPassword = $state("");
   let showNewPasswords = $state(false);
+
+  async function updateDockerLifecycle(autoStart: boolean, stopOnExit: boolean) {
+    savingLifecyclePref = true;
+    error = null;
+    try {
+      const next = await setDockerLifecyclePrefs(autoStart, stopOnExit);
+      onUpdated(next);
+    } catch (e) {
+      error = normalizeAppError(e);
+    } finally {
+      savingLifecyclePref = false;
+    }
+  }
 
   const isDirty = $derived(JSON.stringify(draft) !== JSON.stringify(snapshot.settings));
   const dbLocked = $derived(snapshot.hasExistingDbVolume);
@@ -329,6 +344,47 @@
           </div>
         {/if}
       {/if}
+    </div>
+
+    <div
+      class="card"
+      style="margin-top: 20px; padding: 14px 16px; background: var(--surface);"
+    >
+      <h4 style="margin-bottom: 6px;">Comportement de Docker (mode novice / avancé)</h4>
+      <p class="field__hint" style="margin-bottom: 12px;">
+        Ces préférences sont enregistrées immédiatement et ne nécessitent pas de redémarrer Ianseo.
+      </p>
+
+      <div class="field" style="margin-bottom: 10px;">
+        <label class="checkbox-row">
+          <input
+            type="checkbox"
+            checked={snapshot.autoStartDockerConsent}
+            disabled={savingLifecyclePref || busy}
+            onchange={() =>
+              updateDockerLifecycle(!snapshot.autoStartDockerConsent, snapshot.stopDockerOnExit)}
+          />
+          <span>
+            Démarrer automatiquement Docker à l’ouverture d’Ianseo Docker (s’il était fermé)
+          </span>
+        </label>
+      </div>
+
+      <div class="field" style="margin-bottom: 0;">
+        <label class="checkbox-row">
+          <input
+            type="checkbox"
+            checked={snapshot.stopDockerOnExit}
+            disabled={savingLifecyclePref || busy}
+            onchange={() =>
+              updateDockerLifecycle(snapshot.autoStartDockerConsent, !snapshot.stopDockerOnExit)}
+          />
+          <span>
+            <strong>Mode novice :</strong> arrêter Ianseo et fermer Docker quand je quitte cette
+            application (libère la mémoire ; ne coupe jamais Docker si d’autres conteneurs tournent)
+          </span>
+        </label>
+      </div>
     </div>
   {:else if activeSection === "backups"}
     <div class="field">
