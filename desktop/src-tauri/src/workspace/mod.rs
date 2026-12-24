@@ -17,13 +17,31 @@ pub const STACK_FILES: &[&str] = &[
     "web/php.ini",
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPreferences {
     pub workspace_path: Option<String>,
     pub adopted_existing: bool,
     pub custom_docker_path: Option<String>,
     pub deployed_stack_hash: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_update_app: bool,
+}
+
+impl Default for AppPreferences {
+    fn default() -> Self {
+        Self {
+            workspace_path: None,
+            adopted_existing: false,
+            custom_docker_path: None,
+            deployed_stack_hash: None,
+            auto_update_app: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -469,10 +487,21 @@ mod tests {
             adopted_existing: true,
             custom_docker_path: None,
             deployed_stack_hash: Some("abc123".to_string()),
+            auto_update_app: false,
         };
         save_preferences_to(&prefs_path, &prefs).unwrap();
         let loaded = load_preferences_from(&prefs_path);
         assert_eq!(loaded, prefs);
+
+        // Legacy preferences.json without autoUpdateApp should default to true
+        let legacy_path = tmp.path().join("legacy.json");
+        fs::write(
+            &legacy_path,
+            r#"{"workspacePath":"/tmp/ws","adoptedExisting":false}"#,
+        )
+        .unwrap();
+        let legacy = load_preferences_from(&legacy_path);
+        assert!(legacy.auto_update_app);
     }
 
     #[test]

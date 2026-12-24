@@ -4,6 +4,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AppUpdateInfo,
+  AppUpdateProgressEvent,
   BackupOverview,
   CustomModuleInfo,
   DashboardSnapshot,
@@ -22,6 +23,7 @@ import type {
 
 export const PROGRESS_EVENT_NAME = "stack-progress";
 export const LOG_EVENT_NAME = "log-entry";
+export const APP_UPDATE_PROGRESS_EVENT_NAME = "app-update-progress";
 
 export async function getDefaultWorkspaceDir(): Promise<string> {
   return invoke<string>("get_default_workspace_dir");
@@ -208,8 +210,20 @@ export async function checkAppUpdate(): Promise<AppUpdateInfo> {
   return invoke<AppUpdateInfo>("check_app_update");
 }
 
+export async function downloadAppUpdate(): Promise<AppUpdateInfo> {
+  return invoke<AppUpdateInfo>("download_app_update");
+}
+
+export async function applyDownloadedAppUpdate(): Promise<void> {
+  return invoke<void>("apply_downloaded_app_update");
+}
+
 export async function installAppUpdate(): Promise<void> {
   return invoke<void>("install_app_update");
+}
+
+export async function setAutoUpdateEnabled(enabled: boolean): Promise<DashboardSnapshot> {
+  return invoke<DashboardSnapshot>("set_auto_update_enabled", { enabled });
 }
 
 export async function getStackBackups(): Promise<StackBackupEntry[]> {
@@ -224,6 +238,14 @@ export async function onStackProgress(
   handler: (event: ProgressEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<ProgressEvent>(PROGRESS_EVENT_NAME, (ev) => handler(ev.payload));
+}
+
+export async function onAppUpdateProgress(
+  handler: (event: AppUpdateProgressEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<AppUpdateProgressEvent>(APP_UPDATE_PROGRESS_EVENT_NAME, (ev) =>
+    handler(ev.payload),
+  );
 }
 
 export async function onLogEntry(handler: (entry: LogEntry) => void): Promise<UnlistenFn> {

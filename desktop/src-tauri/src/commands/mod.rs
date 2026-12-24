@@ -141,6 +141,7 @@ async fn build_dashboard_snapshot(state: &AppRuntimeState) -> DashboardSnapshot 
         local_url,
         lan_addresses,
         last_error: effective_error,
+        auto_update_app: prefs.auto_update_app,
     }
 }
 
@@ -1758,6 +1759,8 @@ pub const GITHUB_RELEASES_URL: &str = "https://github.com/Imerpg/ianseo-docker/r
 pub const UPDATER_ENDPOINT_URL: &str =
     "https://github.com/Imerpg/ianseo-docker/releases/latest/download/latest.json";
 
+pub const APP_UPDATE_PROGRESS_EVENT_NAME: &str = "app-update-progress";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateInfo {
@@ -1768,16 +1771,56 @@ pub struct AppUpdateInfo {
     pub releases_url: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateProgressEvent {
+    pub version: String,
+    pub percent: u8,
+    pub stage: String,
+}
+
 #[tauri::command]
 pub fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Enable or disable automatic background download and installation of desktop app updates.
+#[tauri::command]
+pub async fn set_auto_update_enabled(
+    enabled: bool,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    {
+        let mut prefs = state.preferences.write().await;
+        prefs.auto_update_app = enabled;
+        save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
+    }
+    Ok(build_dashboard_snapshot(&state).await)
+}
+
 /// Check GitHub Releases for a signed desktop application update (silently skipped when
 /// `TAURI_UPDATER_PUBKEY` was not configured at build time or when offline).
 #[tauri::command]
-pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateInfo, AppError> {
+pub async fn check_app_update(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<AppUpdateInfo, AppError> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let cached = state.pending_app_update.lock().await;
+        if let Some(pending) = cached.as_ref() {
+            return Ok(AppUpdateInfo {
+                status: "ready".to_string(),
+                current_version,
+                available_version: Some(pending.version.clone()),
+                notes: pending.notes.clone(),
+                releases_url: GITHUB_RELEASES_URL.to_string(),
+            });
+        }
+    }
+
     let pubkey = option_env!("TAURI_UPDATER_PUBKEY").unwrap_or("").trim();
 
     if pubkey.is_empty() {
@@ -1834,7 +1877,7 @@ pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateInfo, AppError>
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        let _ = app;
+        let _ = (app, state);
         Ok(AppUpdateInfo {
             status: "unconfigured".to_string(),
             current_version,
@@ -1845,10 +1888,206 @@ pub async fn check_app_update(app: AppHandle) -> Result<AppUpdateInfo, AppError>
     }
 }
 
-/// Download, cryptographically verify (Ed25519), install the desktop update, and restart the app.
-/// Never stops running Docker containers.
+/// Download and cryptographically verify (Ed25519) the latest desktop app update in the
+/// background without interrupting the user or Docker containers, caching the verified
+/// installer in memory for instant one-click or automatic restart application.
 #[tauri::command]
-pub async fn install_app_update(app: AppHandle) -> Result<(), AppError> {
+pub async fn download_app_update(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<AppUpdateInfo, AppError> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use crate::state::PendingAppUpdate;
+        use tauri_plugin_updater::UpdaterExt;
+
+        {
+            let cached = state.pending_app_update.lock().await;
+            if let Some(pending) = cached.as_ref() {
+                return Ok(AppUpdateInfo {
+                    status: "ready".to_string(),
+                    current_version,
+                    available_version: Some(pending.version.clone()),
+                    notes: pending.notes.clone(),
+                    releases_url: GITHUB_RELEASES_URL.to_string(),
+                });
+            }
+        }
+
+        let pubkey = option_env!("TAURI_UPDATER_PUBKEY").unwrap_or("").trim();
+        if pubkey.is_empty() {
+            return Ok(AppUpdateInfo {
+                status: "unconfigured".to_string(),
+                current_version,
+                available_version: None,
+                notes: None,
+                releases_url: GITHUB_RELEASES_URL.to_string(),
+            });
+        }
+
+        let endpoint = UPDATER_ENDPOINT_URL.parse().map_err(|e| {
+            AppError::workspace(format!("URL de mise à jour invalide : {e}"))
+        })?;
+        let updater = app
+            .updater_builder()
+            .pubkey(pubkey)
+            .endpoints(vec![endpoint])
+            .map_err(|e| AppError::workspace(format!("Configuration updater invalide : {e}")))?
+            .build()
+            .map_err(|e| AppError::workspace(format!("Initialisation updater impossible : {e}")))?;
+
+        let Some(update) = updater.check().await.map_err(|e| {
+            AppError::workspace(format!(
+                "Impossible de vérifier la mise à jour sur GitHub : {e}"
+            ))
+        })?
+        else {
+            return Ok(AppUpdateInfo {
+                status: "upToDate".to_string(),
+                current_version,
+                available_version: None,
+                notes: None,
+                releases_url: GITHUB_RELEASES_URL.to_string(),
+            });
+        };
+
+        let version = update.version.clone();
+        let notes = update.body.clone();
+        let app_clone = app.clone();
+        let version_clone = version.clone();
+        let mut downloaded_total: u64 = 0;
+
+        let _ = app.emit(
+            APP_UPDATE_PROGRESS_EVENT_NAME,
+            AppUpdateProgressEvent {
+                version: version.clone(),
+                percent: 5,
+                stage: "downloading".to_string(),
+            },
+        );
+
+        let bytes = update
+            .download(
+                move |chunk_length, total| {
+                    downloaded_total = downloaded_total.saturating_add(chunk_length as u64);
+                    let pct = total
+                        .filter(|&t| t > 0)
+                        .map(|t| ((downloaded_total as f64 / t as f64) * 95.0).clamp(5.0, 95.0) as u8)
+                        .unwrap_or(50);
+                    let _ = app_clone.emit(
+                        APP_UPDATE_PROGRESS_EVENT_NAME,
+                        AppUpdateProgressEvent {
+                            version: version_clone.clone(),
+                            percent: pct,
+                            stage: "downloading".to_string(),
+                        },
+                    );
+                },
+                || {},
+            )
+            .await
+            .map_err(|e| {
+                AppError::workspace(format!(
+                    "Échec du téléchargement ou de la vérification cryptographique de la mise à jour : {e}"
+                ))
+            })?;
+
+        *state.pending_app_update.lock().await = Some(PendingAppUpdate {
+            version: version.clone(),
+            notes: notes.clone(),
+            update,
+            bytes,
+        });
+
+        let _ = app.emit(
+            APP_UPDATE_PROGRESS_EVENT_NAME,
+            AppUpdateProgressEvent {
+                version: version.clone(),
+                percent: 100,
+                stage: "ready".to_string(),
+            },
+        );
+
+        Ok(AppUpdateInfo {
+            status: "ready".to_string(),
+            current_version,
+            available_version: Some(version),
+            notes,
+            releases_url: GITHUB_RELEASES_URL.to_string(),
+        })
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, state);
+        Ok(AppUpdateInfo {
+            status: "unconfigured".to_string(),
+            current_version,
+            available_version: None,
+            notes: None,
+            releases_url: GITHUB_RELEASES_URL.to_string(),
+        })
+    }
+}
+
+/// Apply an already downloaded & Ed25519-verified update and restart ONLY the desktop app.
+/// Refuses safely while a Docker operation is running so competitions are never interrupted.
+#[tauri::command]
+pub async fn apply_downloaded_app_update(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<(), AppError> {
+    if let Some(op) = state.active_operation.read().await.as_ref() {
+        return Err(AppError::operation_in_progress(&op.label));
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let pending = state.pending_app_update.lock().await.take();
+        let Some(pending) = pending else {
+            return Err(AppError::validation(
+                "Aucune mise à jour prête à être installée.",
+            ));
+        };
+
+        let _ = app.emit(
+            APP_UPDATE_PROGRESS_EVENT_NAME,
+            AppUpdateProgressEvent {
+                version: pending.version.clone(),
+                percent: 100,
+                stage: "installing".to_string(),
+            },
+        );
+
+        if let Err(e) = pending.update.install(pending.bytes) {
+            return Err(AppError::workspace(format!(
+                "Échec de l'installation de la mise à jour : {e}"
+            )));
+        }
+
+        app.restart();
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, state);
+        Ok(())
+    }
+}
+
+/// Download (if not already cached), cryptographically verify (Ed25519), install the desktop
+/// update, and restart the app. Never stops running Docker containers.
+#[tauri::command]
+pub async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<(), AppError> {
+    if let Some(op) = state.active_operation.read().await.as_ref() {
+        return Err(AppError::operation_in_progress(&op.label));
+    }
+
     let pubkey = option_env!("TAURI_UPDATER_PUBKEY").unwrap_or("").trim();
     if pubkey.is_empty() {
         return Err(AppError::validation(
@@ -1858,6 +2097,16 @@ pub async fn install_app_update(app: AppHandle) -> Result<(), AppError> {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        // Reuse already downloaded & verified package if present
+        if let Some(pending) = state.pending_app_update.lock().await.take() {
+            pending.update.install(pending.bytes).map_err(|e| {
+                AppError::workspace(format!(
+                    "Échec de l'installation de la mise à jour : {e}"
+                ))
+            })?;
+            app.restart();
+        }
+
         use tauri_plugin_updater::UpdaterExt;
 
         let endpoint = UPDATER_ENDPOINT_URL.parse().map_err(|e| {
@@ -1917,7 +2166,7 @@ pub async fn install_app_update(app: AppHandle) -> Result<(), AppError> {
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        let _ = app;
+        let _ = (app, state);
         Ok(())
     }
 }

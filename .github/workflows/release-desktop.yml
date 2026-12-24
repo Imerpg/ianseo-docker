@@ -116,4 +116,6 @@ jobs:
             Consultez le [README](https://github.com/Imerpg/ianseo-docker#readme) pour l’installation et le retour en arrière.
           releaseDraft: true
           prerelease: false
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
           args: ${{ matrix.args }} ${{ steps.updater_cfg.outputs.extra_args }}

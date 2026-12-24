@@ -2,15 +2,19 @@
   import { onMount } from "svelte";
   import logoUrl from "./assets/logo.svg";
   import {
+    applyDownloadedAppUpdate,
     checkAppUpdate,
+    downloadAppUpdate,
     getAppVersion,
     getDashboardSnapshot,
+    onAppUpdateProgress,
     resetWorkspaceSelection,
   } from "./lib/api";
   import {
     normalizeAppError,
     type AppError,
     type AppUpdateInfo,
+    type AppUpdateProgressEvent,
     type DashboardSnapshot,
   } from "./lib/types";
   import Backups from "./components/Backups.svelte";
@@ -31,15 +35,97 @@
   let settingsSection = $state<SettingsSection>("network");
   let appVersion = $state("");
   let availableUpdate = $state<AppUpdateInfo | null>(null);
+  let updateProgress = $state<AppUpdateProgressEvent | null>(null);
+  let updateDismissed = $state(false);
+  let applyingUpdate = $state(false);
+  let autoInstallSeconds = $state<number | null>(null);
+  let countdownTimer: number | null = null;
 
   const showWizard = $derived(
     snapshot !== null && (snapshot.lifecycle === "unconfigured" || !snapshot.workspace?.isValidStack),
   );
 
+  function cancelAutoInstallCountdown() {
+    if (countdownTimer !== null) {
+      window.clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+    autoInstallSeconds = null;
+  }
+
+  function dismissUpdateBanner() {
+    cancelAutoInstallCountdown();
+    updateDismissed = true;
+  }
+
+  async function applyReadyUpdateNow() {
+    if (applyingUpdate) return;
+    cancelAutoInstallCountdown();
+    applyingUpdate = true;
+    try {
+      await applyDownloadedAppUpdate();
+    } catch {
+      applyingUpdate = false;
+      updateDismissed = true;
+    }
+  }
+
+  function startAutoInstallCountdown() {
+    cancelAutoInstallCountdown();
+    if (updateDismissed || snapshot?.activeOperation !== null) return;
+    autoInstallSeconds = 8;
+    countdownTimer = window.setInterval(() => {
+      if (updateDismissed || snapshot?.activeOperation !== null || applyingUpdate) {
+        cancelAutoInstallCountdown();
+        return;
+      }
+      if (autoInstallSeconds === null) {
+        cancelAutoInstallCountdown();
+        return;
+      }
+      if (autoInstallSeconds <= 1) {
+        cancelAutoInstallCountdown();
+        applyReadyUpdateNow();
+      } else {
+        autoInstallSeconds -= 1;
+      }
+    }, 1000);
+  }
+
+  async function runBackgroundAutoUpdateCheck() {
+    if (snapshot?.settings.ianseoAutoUpdate === false) return;
+    try {
+      const info = await checkAppUpdate();
+      if (info.status === "ready") {
+        availableUpdate = info;
+        if (snapshot?.autoUpdateApp !== false) {
+          startAutoInstallCountdown();
+        }
+        return;
+      }
+      if (info.status !== "available") return;
+      availableUpdate = info;
+
+      if (snapshot?.autoUpdateApp !== false) {
+        const ready = await downloadAppUpdate();
+        if (ready.status === "ready") {
+          availableUpdate = ready;
+          startAutoInstallCountdown();
+        }
+      }
+    } catch {
+      // Never block or disturb the user if offline or GitHub is unreachable
+      updateProgress = null;
+    }
+  }
+
   async function refreshSnapshot() {
     try {
       snapshot = await getDashboardSnapshot();
       initError = null;
+      if (snapshot.activeOperation !== null && countdownTimer !== null) {
+        cancelAutoInstallCountdown();
+      }
     } catch (e) {
       initError = normalizeAppError(e);
     } finally {
@@ -59,20 +145,20 @@
   }
 
   onMount(() => {
+    let unlistenUpdate: (() => void) | undefined;
+
+    onAppUpdateProgress((ev) => {
+      updateProgress = ev;
+    }).then((fn) => {
+      unlistenUpdate = fn;
+    });
+
     getAppVersion()
       .then((v) => (appVersion = v))
       .catch(() => {});
 
     refreshSnapshot().then(() => {
-      if (snapshot?.settings.ianseoAutoUpdate !== false) {
-        checkAppUpdate()
-          .then((info) => {
-            if (info.status === "available") {
-              availableUpdate = info;
-            }
-          })
-          .catch(() => {});
-      }
+      runBackgroundAutoUpdateCheck();
     });
 
     const timer = window.setInterval(() => {
@@ -83,6 +169,8 @@
 
     return () => {
       window.clearInterval(timer);
+      cancelAutoInstallCountdown();
+      if (unlistenUpdate) unlistenUpdate();
     };
   });
 </script>
@@ -98,12 +186,32 @@
     </div>
 
     <div style="display: flex; align-items: center; gap: 12px;">
-      {#if availableUpdate?.availableVersion}
+      {#if updateProgress?.stage === "downloading"}
+        <span class="badge badge--busy">
+          <span class="badge__dot"></span>
+          Téléchargement v{updateProgress.version}… {updateProgress.percent} %
+        </span>
+      {:else if availableUpdate?.status === "ready" && availableUpdate.availableVersion}
         <button
           type="button"
           class="badge badge--busy"
           style="border: none; cursor: pointer;"
-          onclick={() => (activeTab = "update")}
+          disabled={applyingUpdate}
+          onclick={applyReadyUpdateNow}
+        >
+          <span class="badge__dot"></span>
+          {applyingUpdate
+            ? "Installation…"
+            : `Installer v${availableUpdate.availableVersion}`}
+        </button>
+      {:else if availableUpdate?.status === "available" && availableUpdate.availableVersion}
+        <button
+          type="button"
+          class="badge badge--busy"
+          style="border: none; cursor: pointer;"
+          onclick={() => {
+            if (!showWizard) activeTab = "update";
+          }}
         >
           <span class="badge__dot"></span>
           Mise à jour v{availableUpdate.availableVersion} disponible
@@ -117,6 +225,47 @@
       {/if}
     </div>
   </header>
+
+  {#if availableUpdate?.status === "ready" && availableUpdate.availableVersion && !updateDismissed}
+    <div
+      class="card"
+      style="margin: 12px 24px 0; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-color: var(--primary); background: var(--surface);"
+      role="status"
+    >
+      <div>
+        <strong>Mise à jour v{availableUpdate.availableVersion} prête</strong>
+        <span class="field__hint" style="margin-left: 8px;">
+          {#if applyingUpdate}
+            Installation et redémarrage de l’application en cours (Ianseo reste actif)…
+          {:else if autoInstallSeconds !== null}
+            Redémarrage automatique dans {autoInstallSeconds} s — vos conteneurs Ianseo restent actifs.
+          {:else}
+            Téléchargée et vérifiée cryptographiquement — vos conteneurs Ianseo restent actifs.
+          {/if}
+        </span>
+      </div>
+      <div class="actions-row" style="margin: 0;">
+        <button
+          type="button"
+          class="btn btn-primary"
+          style="padding: 6px 12px; font-size: 0.85rem;"
+          disabled={applyingUpdate || snapshot?.activeOperation !== null}
+          onclick={applyReadyUpdateNow}
+        >
+          {applyingUpdate ? "Installation…" : "Installer maintenant"}
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary"
+          style="padding: 6px 12px; font-size: 0.85rem;"
+          disabled={applyingUpdate}
+          onclick={dismissUpdateBanner}
+        >
+          Plus tard
+        </button>
+      </div>
+    </div>
+  {/if}
 
   {#if snapshot && !showWizard}
     <nav class="nav-tabs" aria-label="Sections de l'application">
