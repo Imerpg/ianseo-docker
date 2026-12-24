@@ -1597,13 +1597,14 @@ dependencies = [
 
 [[package]]
 name = "ianseo-docker-desktop"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
  "hex",
  "if-addrs",
  "rand",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",

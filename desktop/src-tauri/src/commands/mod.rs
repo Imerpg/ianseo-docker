@@ -14,11 +14,13 @@ use crate::config::{
     EnvSettings, DEFAULT_PASSWORD_LEN,
 };
 use crate::docker::{
-    check_docker, cleanup_custom_modules, execute_mysql_password_rotation, get_compose_services,
-    has_existing_db_volume, launch_docker_desktop, locate_docker_binary, remove_ianseo_config_inc,
-    remove_named_volume, run_compose_streaming, run_compose_watching_web_logs,
-    run_ianseo_backup_cmd, run_mysql_restore_from_file, run_mysqldump_to_file, ComposeRunOptions,
-    DockerDiagnostics, MysqlRotationOptions, ProgressEvent, SqlDumpOptions, SqlRestoreOptions,
+    check_docker, cleanup_custom_modules, execute_mysql_password_rotation,
+    fix_linux_docker_permissions, get_compose_services, has_existing_db_volume,
+    install_and_start_docker, launch_docker_desktop, locate_docker_binary,
+    remove_ianseo_config_inc, remove_named_volume, run_compose_streaming,
+    run_compose_watching_web_logs, run_ianseo_backup_cmd, run_mysql_restore_from_file,
+    run_mysqldump_to_file, ComposeRunOptions, DockerDiagnostics, DockerInstallOutcome,
+    MysqlRotationOptions, ProgressEvent, SqlDumpOptions, SqlRestoreOptions,
 };
 use crate::errors::AppError;
 use crate::logs::{build_diagnostic_report, DiagnosticContext, LogEntry, LOG_EVENT_NAME};
@@ -142,6 +144,8 @@ async fn build_dashboard_snapshot(state: &AppRuntimeState) -> DashboardSnapshot 
         lan_addresses,
         last_error: effective_error,
         auto_update_app: prefs.auto_update_app,
+        auto_start_docker_consent: prefs.auto_start_docker_consent,
+        stop_docker_on_exit: prefs.stop_docker_on_exit,
     }
 }
 
@@ -172,6 +176,107 @@ pub async fn check_docker_status(state: State<'_, AppRuntimeState>) -> Result<Do
 #[tauri::command]
 pub async fn launch_docker() -> Result<(), AppError> {
     launch_docker_desktop().await
+}
+
+/// Launch Docker after explicit user consent, optionally remembering consent so future app
+/// openings start Docker automatically without prompting again.
+#[tauri::command]
+pub async fn launch_docker_with_consent(
+    remember_consent: bool,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DockerDiagnostics, AppError> {
+    if remember_consent {
+        let mut prefs = state.preferences.write().await;
+        prefs.auto_start_docker_consent = true;
+        save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
+    }
+    launch_docker_desktop().await?;
+    let custom = state.preferences.read().await.custom_docker_path.clone();
+    Ok(check_docker(custom.as_deref()).await)
+}
+
+/// Update Docker lifecycle preferences (auto-start with consent on open, and novice auto-stop on close).
+#[tauri::command]
+pub async fn set_docker_lifecycle_prefs(
+    auto_start_docker_consent: bool,
+    stop_docker_on_exit: bool,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DashboardSnapshot, AppError> {
+    {
+        let mut prefs = state.preferences.write().await;
+        prefs.auto_start_docker_consent = auto_start_docker_consent;
+        prefs.stop_docker_on_exit = stop_docker_on_exit;
+        save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
+    }
+    Ok(build_dashboard_snapshot(&state).await)
+}
+
+/// Download, install, and start Docker automatically ONLY after explicit user & RGPD approval.
+#[tauri::command]
+pub async fn install_docker_automatically(
+    approved: bool,
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DockerInstallOutcome, AppError> {
+    if !approved {
+        return Err(AppError::validation(
+            "Votre approbation explicite (conditions et RGPD) est requise avant d'installer Docker.",
+        ));
+    }
+
+    let _guard = state
+        .try_begin_operation("docker-install", "Installation et démarrage de Docker")
+        .await?;
+
+    let custom_path = state.preferences.read().await.custom_docker_path.clone();
+    let app_clone = app.clone();
+    let outcome = install_and_start_docker(custom_path.as_deref(), move |ev| {
+        emit_progress(&app_clone, ev);
+    })
+    .await;
+
+    match outcome {
+        Ok(res) => {
+            state.finish_operation(None).await;
+            Ok(res)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
+}
+
+/// Fix Linux `/var/run/docker.sock` group & ACL permissions and start Docker service via pkexec
+/// ONLY after explicit user approval.
+#[tauri::command]
+pub async fn fix_docker_linux_permissions(
+    approved: bool,
+    state: State<'_, AppRuntimeState>,
+) -> Result<DockerInstallOutcome, AppError> {
+    if !approved {
+        return Err(AppError::validation(
+            "Votre approbation explicite est requise pour modifier les droits Docker.",
+        ));
+    }
+
+    let _guard = state
+        .try_begin_operation("docker-install", "Configuration des droits Docker")
+        .await?;
+
+    let custom_path = state.preferences.read().await.custom_docker_path.clone();
+    let outcome = fix_linux_docker_permissions(custom_path.as_deref()).await;
+
+    match outcome {
+        Ok(res) => {
+            state.finish_operation(None).await;
+            Ok(res)
+        }
+        Err(err) => {
+            state.finish_operation(Some(err.clone())).await;
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -232,6 +337,7 @@ pub async fn setup_new_workspace(
         let mut prefs = state.preferences.write().await;
         prefs.workspace_path = Some(target.display().to_string());
         prefs.adopted_existing = false;
+        prefs.stop_docker_on_exit = true;
         prefs.deployed_stack_hash = Some(report.stack_hash);
         save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
     }
@@ -257,6 +363,7 @@ pub async fn adopt_workspace(
         let mut prefs = state.preferences.write().await;
         prefs.workspace_path = Some(dir.display().to_string());
         prefs.adopted_existing = true;
+        prefs.stop_docker_on_exit = false;
         save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
     }
 

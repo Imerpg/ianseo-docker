@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 
@@ -46,6 +47,8 @@ pub struct DashboardSnapshot {
     pub lan_addresses: Vec<LanAddress>,
     pub last_error: Option<AppError>,
     pub auto_update_app: bool,
+    pub auto_start_docker_consent: bool,
+    pub stop_docker_on_exit: bool,
 }
 
 /// Derive the unified lifecycle state from Docker health, active operations, and Compose services.
@@ -134,6 +137,8 @@ pub struct AppRuntimeState {
     pub log_stream: LogStreamManager,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub pending_app_update: Mutex<Option<PendingAppUpdate>>,
+    /// Guard so the close-window shutdown hook runs at most once.
+    pub is_closing: Arc<AtomicBool>,
 }
 
 impl AppRuntimeState {
@@ -148,6 +153,7 @@ impl AppRuntimeState {
             log_stream: LogStreamManager::default(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             pending_app_update: Mutex::new(None),
+            is_closing: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -198,6 +204,7 @@ mod tests {
             compose_version: Some("2.29".to_string()),
             os: "linux".to_string(),
             can_launch_desktop: false,
+            can_auto_install: true,
             error: None,
         }
     }

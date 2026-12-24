@@ -1,6 +1,6 @@
 [package]
 name = "ianseo-docker-desktop"
-version = "0.1.1"
+version = "0.2.0"
 description = "Application de bureau visuelle pour déployer et gérer Ianseo via Docker Compose"
 authors = ["Imerpg"]
 license = "GPL-3.0"
@@ -31,6 +31,9 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt-m
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
 
 [dev-dependencies]
 tempfile = "3"

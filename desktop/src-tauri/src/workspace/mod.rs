@@ -30,6 +30,10 @@ pub struct AppPreferences {
     pub deployed_stack_hash: Option<String>,
     #[serde(default = "default_true")]
     pub auto_update_app: bool,
+    #[serde(default)]
+    pub auto_start_docker_consent: bool,
+    #[serde(default = "default_true")]
+    pub stop_docker_on_exit: bool,
 }
 
 impl Default for AppPreferences {
@@ -40,6 +44,8 @@ impl Default for AppPreferences {
             custom_docker_path: None,
             deployed_stack_hash: None,
             auto_update_app: true,
+            auto_start_docker_consent: false,
+            stop_docker_on_exit: true,
         }
     }
 }
@@ -488,12 +494,14 @@ mod tests {
             custom_docker_path: None,
             deployed_stack_hash: Some("abc123".to_string()),
             auto_update_app: false,
+            auto_start_docker_consent: true,
+            stop_docker_on_exit: false,
         };
         save_preferences_to(&prefs_path, &prefs).unwrap();
         let loaded = load_preferences_from(&prefs_path);
         assert_eq!(loaded, prefs);
 
-        // Legacy preferences.json without autoUpdateApp should default to true
+        // Legacy preferences.json without newer keys should keep safe defaults
         let legacy_path = tmp.path().join("legacy.json");
         fs::write(
             &legacy_path,
@@ -502,6 +510,8 @@ mod tests {
         .unwrap();
         let legacy = load_preferences_from(&legacy_path);
         assert!(legacy.auto_update_app);
+        assert!(!legacy.auto_start_docker_consent);
+        assert!(legacy.stop_docker_on_exit);
     }
 
     #[test]
