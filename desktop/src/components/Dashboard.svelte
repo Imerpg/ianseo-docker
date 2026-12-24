@@ -1,12 +1,10 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import QRCode from "qrcode";
   import {
     applyPortFix,
     fixDockerLinuxPermissions,
     installDockerAutomatically,
     launchDockerDesktop,
-    onStackProgress,
     openExternalUrl,
     openLocalFolder,
     restartStack,
@@ -18,34 +16,39 @@
     normalizeAppError,
     type AppError,
     type DashboardSnapshot,
-    type ProgressEvent,
     type ServiceStatus,
     type StackLifecycleState,
   } from "../lib/types";
   import ErrorCard from "./ErrorCard.svelte";
+  import Icon from "./Icon.svelte";
+  import InfoTip from "./InfoTip.svelte";
 
   interface Props {
     snapshot: DashboardSnapshot;
     onRefresh: () => Promise<void>;
-    onSwitchWorkspace: () => Promise<void>;
     onOpenLogs: () => void;
+    onOpenNetworkSettings: () => void;
     onOpenSecuritySettings: () => void;
+    onNotifyDone: (msg: string) => void;
   }
 
-  let { snapshot, onRefresh, onSwitchWorkspace, onOpenLogs, onOpenSecuritySettings }: Props =
-    $props();
+  let {
+    snapshot,
+    onRefresh,
+    onOpenLogs,
+    onOpenNetworkSettings,
+    onOpenSecuritySettings,
+    onNotifyDone,
+  }: Props = $props();
 
   let localBusy = $state(false);
   let actionError = $state<AppError | null>(null);
   let dockerNote = $state<string | null>(null);
-  let progress = $state<ProgressEvent | null>(null);
-  let detailLines = $state<string[]>([]);
   let selectedLanIndex = $state(0);
   let copiedUrl = $state(false);
   let qrSvg = $state("");
   let qrLargeSvg = $state("");
   let showQrModal = $state(false);
-  let confirmSwitchWorkspace = $state(false);
 
   const isBusy = $derived(localBusy || snapshot.activeOperation !== null);
   const isHealthy = $derived(snapshot.lifecycle === "healthy");
@@ -65,33 +68,18 @@
   const heroStatus = $derived.by(() => {
     switch (snapshot.lifecycle) {
       case "healthy":
-        return {
-          title: "Ianseo est prêt pour le tir",
-          cls: "hero-banner--ready",
-        };
+        return { title: "Ianseo est prêt", cls: "hero-banner--ready" };
       case "building":
       case "starting":
       case "updating":
       case "degraded":
-        return {
-          title: "Préparation du serveur Ianseo en cours",
-          cls: "hero-banner--busy",
-        };
+        return { title: "Préparation d’Ianseo…", cls: "hero-banner--busy" };
       case "dockerUnavailable":
-        return {
-          title: "Docker est requis pour démarrer Ianseo",
-          cls: "hero-banner--error",
-        };
+        return { title: "Démarrage impossible pour l’instant", cls: "hero-banner--error" };
       case "error":
-        return {
-          title: "Une action est requise sur le serveur",
-          cls: "hero-banner--error",
-        };
+        return { title: "Action requise", cls: "hero-banner--error" };
       default:
-        return {
-          title: "Le serveur Ianseo est arrêté",
-          cls: "",
-        };
+        return { title: "Ianseo est arrêté", cls: "" };
     }
   });
 
@@ -102,7 +90,7 @@
       qrLargeSvg = "";
       return;
     }
-    QRCode.toString(url, { type: "svg", width: 136, margin: 1 })
+    QRCode.toString(url, { type: "svg", width: 112, margin: 1 })
       .then((svg) => (qrSvg = svg))
       .catch(() => (qrSvg = ""));
     QRCode.toString(url, { type: "svg", width: 320, margin: 2 })
@@ -110,68 +98,43 @@
       .catch(() => (qrLargeSvg = ""));
   });
 
-  onMount(() => {
-    let unlisten: (() => void) | undefined;
-    onStackProgress((ev) => {
-      progress = ev;
-      if (ev.detailLine) {
-        detailLines = [...detailLines.slice(-149), ev.detailLine];
-      }
-    }).then((fn) => (unlisten = fn));
-
-    return () => {
-      unlisten?.();
-    };
-  });
-
   function lifecycleBadge(state: StackLifecycleState): { label: string; cls: string } {
     switch (state) {
       case "healthy":
         return { label: "En ligne", cls: "badge--healthy" };
       case "building":
-        return { label: "Préparation…", cls: "badge--busy" };
       case "starting":
-        return { label: "Démarrage…", cls: "badge--busy" };
       case "updating":
-        return { label: "Mise à jour…", cls: "badge--busy" };
       case "degraded":
-        return { label: "Partiellement démarré", cls: "badge--busy" };
+        return { label: "En cours…", cls: "badge--busy" };
       case "dockerUnavailable":
-        return { label: "Docker indisponible", cls: "badge--error" };
       case "error":
-        return { label: "Action requise", cls: "badge--error" };
+        return { label: "Erreur", cls: "badge--error" };
       default:
         return { label: "Arrêté", cls: "badge--stopped" };
     }
   }
 
-  function serviceLabel(svc: ServiceStatus | null): { text: string; cls: string } {
-    if (!svc) {
-      return { text: "Arrêté", cls: "badge--stopped" };
+  function serviceState(web: ServiceStatus | null, db: ServiceStatus | null): { text: string; cls: string } {
+    if (web?.state === "running" && db?.state === "running") {
+      if (web.health === "healthy" || !web.health) {
+        return { text: "Actif", cls: "badge--healthy" };
+      }
+      return { text: "Démarrage…", cls: "badge--busy" };
     }
-    if (svc.state === "running" && svc.health === "healthy") {
-      return { text: "En ligne", cls: "badge--healthy" };
-    }
-    if (svc.state === "running" && svc.health === "starting") {
-      return { text: "Initialisation…", cls: "badge--busy" };
-    }
-    if (svc.health === "unhealthy") {
-      return { text: "Erreur détectée", cls: "badge--error" };
-    }
-    if (svc.state === "running") {
-      return { text: "Actif", cls: "badge--healthy" };
+    if (web?.health === "unhealthy" || db?.health === "unhealthy") {
+      return { text: "Erreur", cls: "badge--error" };
     }
     return { text: "Arrêté", cls: "badge--stopped" };
   }
 
-  async function runAction(fn: () => Promise<DashboardSnapshot>) {
+  async function runAction(fn: () => Promise<DashboardSnapshot>, doneMsg: string) {
     localBusy = true;
     actionError = null;
-    detailLines = [];
-    progress = null;
     try {
       await fn();
       await onRefresh();
+      onNotifyDone(doneMsg);
     } catch (e) {
       actionError = normalizeAppError(e);
       await onRefresh();
@@ -188,9 +151,7 @@
       for (let i = 0; i < 15; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         await onRefresh();
-        if (snapshot.docker.daemonRunning && snapshot.docker.composeV2Available) {
-          break;
-        }
+        if (snapshot.docker.daemonRunning && snapshot.docker.composeV2Available) break;
       }
     } catch (e) {
       actionError = normalizeAppError(e);
@@ -203,14 +164,6 @@
     localBusy = true;
     actionError = null;
     dockerNote = null;
-    progress = {
-      operation: "docker-install",
-      stepIndex: 1,
-      totalSteps: 4,
-      percent: 5,
-      label: "Préparation de l’installation de Docker…",
-      detailLine: null,
-    };
     try {
       const outcome = await installDockerAutomatically(approved);
       dockerNote = outcome.message;
@@ -256,303 +209,248 @@
   }
 
   const badge = $derived(lifecycleBadge(snapshot.lifecycle));
-  const webState = $derived(serviceLabel(webService));
-  const dbState = $derived(serviceLabel(dbService));
+  const combinedState = $derived(serviceState(webService, dbService));
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
 
 {#if snapshot.securityWarnings.highRisk}
-  <div class="alert-warning" style="margin-bottom: 16px;" role="alert">
-    <strong>Attention sécurité :</strong> cette installation utilise encore les mots de passe par
-    défaut tout en étant ouverte sur le réseau local. Personnalisez vos mots de passe avant une
-    compétition sur un réseau partagé.
+  <div class="alert-warning" style="margin-bottom: 14px;" role="alert">
+    <strong>Mots de passe par défaut actifs sur le réseau.</strong>
     <button type="button" class="btn-link" onclick={onOpenSecuritySettings}>
-      Sécuriser les mots de passe
-    </button>
-  </div>
-{:else if snapshot.securityWarnings.usesDefaultMysqlPassword || snapshot.securityWarnings.usesDefaultRootPassword}
-  <div class="alert-info" style="margin-bottom: 16px;">
-    <strong>Information :</strong> cette installation importée utilise encore un mot de passe MySQL
-    par défaut.
-    <button type="button" class="btn-link" onclick={onOpenSecuritySettings}>
-      Personnaliser dans les réglages
+      Sécuriser maintenant
     </button>
   </div>
 {/if}
 
 {#if dockerNote}
-  <div class="alert-info" style="margin-bottom: 16px;" role="status">
+  <div class="alert-info" style="margin-bottom: 14px;" role="status">
     {dockerNote}
   </div>
 {/if}
 
 {#if displayedError}
-  <div style="margin-bottom: 16px;">
+  <div style="margin-bottom: 14px;">
     <ErrorCard
       error={displayedError}
       canLaunchDocker={snapshot.docker.canLaunchDesktop}
       canAutoInstallDocker={snapshot.docker.canAutoInstall}
       os={snapshot.docker.os}
       busy={isBusy}
-      onRetry={() => (dockerUnavailable ? onRefresh() : runAction(startStack))}
+      onRetry={() => (dockerUnavailable ? onRefresh() : runAction(startStack, "Ianseo est démarré."))}
       onLaunchDocker={handleLaunchDocker}
       onInstallDocker={handleAutoInstallDocker}
       onFixLinuxPermissions={handleFixLinuxPermissions}
-      onSwitchPort={(port) => runAction(() => applyPortFix(port))}
-      onRestoreBackup={() => runAction(restoreEnvBackup)}
+      onSwitchPort={(port) => runAction(() => applyPortFix(port), `Port ${port} activé.`)}
+      onRestoreBackup={() => runAction(restoreEnvBackup, "Configuration restaurée.")}
       onOpenLogs={onOpenLogs}
     />
   </div>
 {/if}
 
-<!-- Bandeau principal du pas de tir -->
+<!-- Bandeau principal : état + actions essentielles (symboles SVG pour redémarrer / arrêter) -->
 <section class={["hero-banner", heroStatus.cls]}>
-  <div class="hero-banner__top">
-    <div>
-      <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
-        <h1 class="hero-banner__title">{heroStatus.title}</h1>
-        <span class="badge {badge.cls}">
-          <span class="badge__dot"></span>
-          {badge.label}
-        </span>
-      </div>
-      {#if snapshot.workspace}
-        <p class="field__hint" style="margin-top: 6px;">
-          Dossier actif : <span class="mono">{snapshot.workspace.path}</span>
-        </p>
-      {/if}
+  <div>
+    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+      <h1 class="hero-banner__title">{heroStatus.title}</h1>
+      <span class="badge {badge.cls}">
+        <span class="badge__dot"></span>
+        {badge.label}
+      </span>
     </div>
-
-    <div class="actions-row">
-      <button type="button" class="btn btn-secondary btn--sm" disabled={isBusy} onclick={onRefresh}>
-        Actualiser
-      </button>
-      <button
-        type="button"
-        class="btn btn-link"
-        disabled={isBusy}
-        onclick={() => (confirmSwitchWorkspace = !confirmSwitchWorkspace)}
-      >
-        Changer de dossier
-      </button>
-    </div>
+    <p class="field__hint mono" style="margin-top: 4px;">{snapshot.localUrl}</p>
   </div>
 
-  {#if confirmSwitchWorkspace}
-    <div class="confirm-drawer">
-      <p style="margin-bottom: 10px;">
-        <strong>Changer de dossier d’installation ?</strong> Vous reviendrez à l’assistant pour
-        choisir un autre dossier Ianseo. Vos conteneurs et sauvegardes actuels ne seront pas supprimés.
-      </p>
-      <div class="actions-row">
-        <button
-          type="button"
-          class="btn btn-primary btn--sm"
-          disabled={isBusy}
-          onclick={() => {
-            confirmSwitchWorkspace = false;
-            onSwitchWorkspace();
-          }}
-        >
-          Confirmer le changement
-        </button>
-        <button
-          type="button"
-          class="btn btn-secondary btn--sm"
-          onclick={() => (confirmSwitchWorkspace = false)}
-        >
-          Annuler
-        </button>
-      </div>
-    </div>
-  {/if}
-
-  <div class="actions-row" style="margin-bottom: 14px;">
-    <button
-      type="button"
-      class="btn btn-primary"
-      disabled={!isHealthy || isBusy}
-      onclick={() => openExternalUrl(snapshot.localUrl)}
-    >
-      Ouvrir Ianseo
-    </button>
-
-    {#if isStopped || dockerUnavailable || snapshot.lifecycle === "error"}
+  <div class="actions-row">
+    {#if isHealthy}
+      <button
+        type="button"
+        class="btn btn-primary"
+        disabled={isBusy}
+        onclick={() => openExternalUrl(snapshot.localUrl)}
+      >
+        <Icon name="external" size={16} />
+        <span>Ouvrir Ianseo</span>
+      </button>
+    {:else}
       <button
         type="button"
         class="btn btn-success"
         disabled={isBusy || dockerUnavailable}
-        onclick={() => runAction(startStack)}
+        onclick={() => runAction(startStack, "Ianseo est prêt.")}
       >
-        Démarrer le serveur
+        <Icon name="play" size={15} />
+        <span>Démarrer</span>
       </button>
     {/if}
 
     <button
       type="button"
-      class="btn btn-secondary"
+      class="icon-btn"
       disabled={isBusy || isStopped || dockerUnavailable}
-      onclick={() => runAction(restartStack)}
+      aria-label="Redémarrer Ianseo"
+      title="Redémarrer Ianseo"
+      onclick={() => runAction(restartStack, "Ianseo a redémarré.")}
     >
-      Redémarrer
+      <Icon name="restart" size={17} />
     </button>
 
     <button
       type="button"
-      class="btn btn-danger-outline"
+      class="icon-btn icon-btn--danger"
       disabled={isBusy || isStopped || dockerUnavailable}
-      onclick={() => runAction(stopStack)}
+      aria-label="Arrêter Ianseo"
+      title="Arrêter Ianseo"
+      onclick={() => runAction(stopStack, "Ianseo est arrêté (compétitions sauvegardées).")}
     >
-      Arrêter
+      <Icon name="stop" size={17} />
+    </button>
+
+    <button
+      type="button"
+      class="icon-btn icon-btn--ghost"
+      disabled={isBusy}
+      aria-label="Actualiser l’état"
+      title="Actualiser"
+      onclick={onRefresh}
+    >
+      <Icon name="refresh" size={17} />
     </button>
   </div>
-
-  {#if isBusy}
-    <div class="progress-box" style="margin-bottom: 12px;" role="status" aria-live="polite">
-      <div class="progress-box__top">
-        <span>
-          {progress?.label ?? snapshot.activeOperation?.label ?? "Opération en cours…"}
-        </span>
-        {#if progress}
-          <span class="mono tabular">{progress.percent} %</span>
-        {/if}
-      </div>
-      <div class="progress-track">
-        <div class="progress-fill" style="width: {progress?.percent ?? 35}%;"></div>
-      </div>
-    </div>
-  {/if}
-
-  {#if detailLines.length > 0}
-    <details class="tech-details">
-      <summary>Détails de la dernière opération ({detailLines.length} lignes)</summary>
-      <pre>{detailLines.join("\n")}</pre>
-    </details>
-  {/if}
 </section>
 
-<!-- État des deux services -->
+<!-- Deux cartes harmonisées de même hauteur : exactement ce dont on a besoin au lancement -->
 <div class="grid-2 stack-gap">
-  <section class="card">
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px;">
-      <h2>Serveur web Ianseo</h2>
-      <span class="badge {webState.cls}">
-        <span class="badge__dot"></span>
-        {webState.text}
-      </span>
+  <!-- Carte 1 : Accès tablettes / arbitres -->
+  <section class="card card--equal">
+    <div>
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px;">
+        <div class="title-row">
+          <Icon name="wifi" size={17} />
+          <h2 style="font-size: 1.05rem;">Tablettes et arbitres</h2>
+          <InfoTip
+            text="Permet aux tablettes et smartphones connectés au même Wi-Fi d’ouvrir Ianseo pour saisir les volées. Autorisez le pare-feu sur votre réseau privé si Windows le demande."
+          />
+        </div>
+        <span class={["badge", snapshot.securityWarnings.exposedOnLan ? "badge--healthy" : "badge--stopped"]}>
+          <span class="badge__dot"></span>
+          {snapshot.securityWarnings.exposedOnLan ? "Wi-Fi actif" : "Local"}
+        </span>
+      </div>
+
+      {#if !snapshot.securityWarnings.exposedOnLan}
+        <p class="field__hint">
+          Ianseo n’est ouvert que sur cet ordinateur pour le moment.
+        </p>
+      {:else if selectedLan}
+        <div class="lan-box">
+          <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px;">
+            {#if snapshot.lanAddresses.length > 1}
+              <select
+                aria-label="Réseau local"
+                class="input"
+                style="padding: 6px 8px; font-size: 0.84rem;"
+                bind:value={selectedLanIndex}
+              >
+                {#each snapshot.lanAddresses as addr, idx}
+                  <option value={idx}>{addr.interfaceName} — {addr.ip}</option>
+                {/each}
+              </select>
+            {/if}
+
+            <div class="input-row">
+              <input
+                class="input mono"
+                style="padding: 6px 9px; font-size: 0.82rem;"
+                readonly
+                aria-label="Adresse Wi-Fi Ianseo"
+                value={selectedLan.url}
+              />
+              <button
+                type="button"
+                class="icon-btn"
+                aria-label="Copier l’adresse"
+                title={copiedUrl ? "Copié" : "Copier l’adresse"}
+                onclick={() => copyLanUrl(selectedLan.url)}
+              >
+                <Icon name={copiedUrl ? "check" : "copy"} size={16} />
+              </button>
+            </div>
+          </div>
+
+          {#if qrSvg}
+            <div class="qr-frame">
+              <div aria-label="QR code Wi-Fi Ianseo">{@html qrSvg}</div>
+              <button
+                type="button"
+                class="btn-link"
+                style="padding: 1px 4px; font-size: 0.78rem;"
+                onclick={() => (showQrModal = true)}
+              >
+                <Icon name="maximize" size={13} />
+                <span>Agrandir</span>
+              </button>
+            </div>
+          {/if}
+        </div>
+      {:else}
+        <p class="field__hint">Aucun réseau Wi-Fi détecté pour le moment.</p>
+      {/if}
     </div>
-    <p class="field__hint">
-      Adresse locale : <span class="mono">{snapshot.localUrl}</span>
-    </p>
-    <p class="field__hint" style="margin-top: 6px;">
-      Démarrage :
-      <strong>{snapshot.settings.ianseoAutoUpdate ? "Mise à jour automatique active" : "Version figée (mode compétition hors-ligne)"}</strong>
-    </p>
+
+    {#if !snapshot.securityWarnings.exposedOnLan}
+      <div>
+        <button type="button" class="btn btn-secondary btn--sm" onclick={onOpenNetworkSettings}>
+          Activer l’accès Wi-Fi
+        </button>
+      </div>
+    {/if}
   </section>
 
-  <section class="card">
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px;">
-      <h2>Base de données et sauvegardes</h2>
-      <span class="badge {dbState.cls}">
-        <span class="badge__dot"></span>
-        {dbState.text}
-      </span>
+  <!-- Carte 2 : État essentiel & sauvegardes -->
+  <section class="card card--equal">
+    <div>
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px;">
+        <div class="title-row">
+          <Icon name="archive" size={17} />
+          <h2 style="font-size: 1.05rem;">Compétitions et état</h2>
+          <InfoTip
+            align="right"
+            text="Résumé rapide de votre installation : état du service, mode de démarrage et nombre de compétitions sauvegardées sur cet ordinateur."
+          />
+        </div>
+        <span class="badge {combinedState.cls}">
+          <span class="badge__dot"></span>
+          {combinedState.text}
+        </span>
+      </div>
+
+      <div class="check-list">
+        <div class="check-row">
+          <span class="field__hint">Compétitions sauvegardées</span>
+          <strong class="tabular">{snapshot.workspace?.backupCompetitionCount ?? 0}</strong>
+        </div>
+        <div class="check-row">
+          <span class="field__hint">Mode compétition hors-ligne</span>
+          <strong>{snapshot.settings.ianseoAutoUpdate ? "Désactivé" : "Actif"}</strong>
+        </div>
+      </div>
     </div>
-    <p class="field__hint tabular">
-      Compétitions sauvegardées :
-      <strong>{snapshot.workspace?.backupCompetitionCount ?? 0} fichier(s) .ianseo</strong>
-    </p>
+
     {#if snapshot.backupDir}
-      <div style="margin-top: 8px;">
+      <div>
         <button
           type="button"
-          class="btn-link"
-          style="padding-left: 0;"
+          class="btn btn-secondary btn--sm"
           onclick={() => openLocalFolder(snapshot.backupDir)}
         >
-          Ouvrir le dossier des sauvegardes
+          <Icon name="folder" size={15} />
+          <span>Ouvrir le dossier des sauvegardes</span>
         </button>
       </div>
     {/if}
   </section>
 </div>
-
-<!-- Accès réseau tablettes & arbitres -->
-<section class="card stack-gap">
-  <h2 style="margin-bottom: 8px;">Accès tablettes et arbitres (Wi-Fi local)</h2>
-
-  {#if !snapshot.securityWarnings.exposedOnLan}
-    <p class="field__hint">
-      L’accès réseau local est désactivé (mode <strong>Cet ordinateur uniquement</strong>).
-      Pour connecter des tablettes d’arbitrage, activez le partage réseau dans l’onglet
-      <strong>Réglages</strong>.
-    </p>
-  {:else if selectedLan}
-    <div class="lan-box">
-      <div style="flex: 1; min-width: 240px;">
-        <p class="field__hint" style="margin-bottom: 10px;">
-          Depuis une tablette ou un smartphone connecté au <strong>même réseau Wi-Fi</strong>,
-          saisissez cette adresse ou scannez le QR code :
-        </p>
-
-        {#if snapshot.lanAddresses.length > 1}
-          <div style="margin-bottom: 10px;">
-            <label for="lan-select" class="field__hint" style="display: block; margin-bottom: 4px;">
-              Carte réseau détectée :
-            </label>
-            <select
-              id="lan-select"
-              class="input"
-              style="max-width: 320px;"
-              bind:value={selectedLanIndex}
-            >
-              {#each snapshot.lanAddresses as addr, idx}
-                <option value={idx}>{addr.interfaceName} — {addr.ip}</option>
-              {/each}
-            </select>
-          </div>
-        {/if}
-
-        <div class="input-row" style="max-width: 460px;">
-          <input class="input mono" readonly aria-label="Adresse réseau Ianseo" value={selectedLan.url} />
-          <button
-            type="button"
-            class="btn btn-secondary"
-            onclick={() => copyLanUrl(selectedLan.url)}
-          >
-            {copiedUrl ? "Copié" : "Copier"}
-          </button>
-        </div>
-
-        <p class="field__hint" style="margin-top: 8px;">
-          Si le pare-feu de votre ordinateur demande une autorisation réseau pour Docker, cliquez sur
-          <strong>Autoriser</strong> sur votre réseau privé.
-        </p>
-      </div>
-
-      {#if qrSvg}
-        <div class="qr-frame">
-          <div aria-label="QR code d'accès réseau local à Ianseo">
-            {@html qrSvg}
-          </div>
-          <button
-            type="button"
-            class="btn btn-secondary btn--sm"
-            onclick={() => (showQrModal = true)}
-          >
-            Afficher en grand
-          </button>
-        </div>
-      {/if}
-    </div>
-  {:else}
-    <p class="field__hint">
-      Aucune adresse réseau local active détectée pour le moment. Vérifiez votre connexion Wi-Fi ou
-      Ethernet.
-    </p>
-  {/if}
-</section>
 
 {#if showQrModal && selectedLan && qrLargeSvg}
   <div class="modal-backdrop" role="presentation">
@@ -564,19 +462,16 @@
       style="text-align: center;"
     >
       <div class="modal-header">
-        <h2 id="qr-modal-title" style="font-size: 1.3rem;">Accès tablettes sur le pas de tir</h2>
+        <h2 id="qr-modal-title" style="font-size: 1.2rem;">Accès tablettes (Wi-Fi)</h2>
         <button
           type="button"
-          class="btn btn-secondary btn--sm"
+          class="icon-btn icon-btn--ghost"
+          aria-label="Fermer"
           onclick={() => (showQrModal = false)}
         >
-          Fermer
+          <Icon name="x" size={18} />
         </button>
       </div>
-
-      <p class="field__hint">
-        Scannez ce code depuis le même réseau Wi-Fi pour ouvrir Ianseo :
-      </p>
 
       <div style="display: flex; justify-content: center;">
         <div class="qr-frame qr-frame--large">
@@ -584,7 +479,7 @@
         </div>
       </div>
 
-      <p class="mono" style="font-size: 1.05rem; font-weight: 600; word-break: break-all;">
+      <p class="mono" style="font-size: 1rem; font-weight: 600; word-break: break-all;">
         {selectedLan.url}
       </p>
 
@@ -594,13 +489,10 @@
           class="btn btn-secondary"
           onclick={() => copyLanUrl(selectedLan.url)}
         >
-          {copiedUrl ? "Adresse copiée" : "Copier l’adresse"}
+          <Icon name={copiedUrl ? "check" : "copy"} size={15} />
+          <span>{copiedUrl ? "Copié" : "Copier l’adresse"}</span>
         </button>
-        <button
-          type="button"
-          class="btn btn-primary"
-          onclick={() => (showQrModal = false)}
-        >
+        <button type="button" class="btn btn-primary" onclick={() => (showQrModal = false)}>
           Fermer
         </button>
       </div>

@@ -4,7 +4,6 @@
     checkPortAvailability,
     generatePasswords,
     getCustomModulesCatalog,
-    onStackProgress,
     openExternalUrl,
     pickFolder,
     rotateDatabasePasswords,
@@ -18,9 +17,9 @@
     type DashboardSnapshot,
     type EnvSettings,
     type PortCheckResult,
-    type ProgressEvent,
   } from "../lib/types";
   import ErrorCard from "./ErrorCard.svelte";
+  import InfoTip from "./InfoTip.svelte";
 
   export type SettingsSection = "network" | "backups" | "modules" | "database" | "advanced";
 
@@ -28,10 +27,19 @@
     snapshot: DashboardSnapshot;
     initialSection?: SettingsSection;
     onUpdated: (next: DashboardSnapshot) => void;
+    onSwitchWorkspace: () => Promise<void>;
     onOpenLogs: () => void;
+    onNotifyDone: (msg: string) => void;
   }
 
-  let { snapshot, initialSection = "network", onUpdated, onOpenLogs }: Props = $props();
+  let {
+    snapshot,
+    initialSection = "network",
+    onUpdated,
+    onSwitchWorkspace,
+    onOpenLogs,
+    onNotifyDone,
+  }: Props = $props();
 
   let activeSection = $state<SettingsSection>("network");
   let draft = $state<EnvSettings>(untrack(() => ({ ...snapshot.settings })));
@@ -41,8 +49,7 @@
   let busy = $state(false);
   let savingLifecyclePref = $state(false);
   let error = $state<AppError | null>(null);
-  let successBanner = $state<string | null>(null);
-  let progress = $state<ProgressEvent | null>(null);
+  let confirmSwitchWs = $state(false);
 
   let showDbPasswords = $state(false);
   let showRotationPanel = $state(false);
@@ -84,25 +91,14 @@
   });
 
   onMount(() => {
-    let unlisten: (() => void) | undefined;
     getCustomModulesCatalog()
       .then((list) => (modulesCatalog = list))
       .catch(() => {});
-    onStackProgress((ev) => {
-      if (ev.operation === "settings" || ev.operation === "rotate-passwords") {
-        progress = ev;
-      }
-    }).then((fn) => (unlisten = fn));
-
-    return () => {
-      unlisten?.();
-    };
   });
 
   function revertDraft() {
     draft = { ...snapshot.settings };
     error = null;
-    successBanner = null;
     portCheck = null;
   }
 
@@ -133,27 +129,25 @@
   async function handleSave(applyNow: boolean) {
     busy = true;
     error = null;
-    successBanner = null;
-    progress = null;
     try {
       const next = await saveEnvSettings(draft, applyNow);
       draft = { ...next.settings };
       lastSnapshotJson = JSON.stringify(next.settings);
       onUpdated(next);
-      successBanner = applyNow && stackRunning
-        ? "Réglages enregistrés et appliqués sur le serveur Ianseo."
-        : "Réglages enregistrés dans le fichier .env.";
+      onNotifyDone(
+        applyNow && stackRunning
+          ? "Réglages enregistrés et appliqués."
+          : "Réglages enregistrés.",
+      );
     } catch (e) {
       error = normalizeAppError(e);
     } finally {
       busy = false;
-      progress = null;
     }
   }
 
   async function openPasswordRotation() {
     error = null;
-    successBanner = null;
     const generated = await generatePasswords();
     newMysqlPassword = generated.mysqlPassword;
     newRootPassword = generated.mysqlRootPassword;
@@ -169,8 +163,6 @@
   async function handleRotatePasswords() {
     busy = true;
     error = null;
-    successBanner = null;
-    progress = null;
     try {
       const next = await rotateDatabasePasswords(newMysqlPassword, newRootPassword);
       draft = { ...next.settings };
@@ -179,13 +171,11 @@
       newMysqlPassword = "";
       newRootPassword = "";
       onUpdated(next);
-      successBanner =
-        "Les mots de passe de la base de données ont été mis à jour en sécurité (MySQL, .env et Ianseo synchronisés).";
+      onNotifyDone("Mots de passe mis à jour en sécurité.");
     } catch (e) {
       error = normalizeAppError(e);
     } finally {
       busy = false;
-      progress = null;
     }
   }
 
@@ -228,20 +218,17 @@
 
 <div class="card">
   <div
-    style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 16px;"
+    style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;"
   >
-    <div>
-      <h1 style="font-size: 1.45rem; margin-bottom: 4px;">Réglages de votre serveur</h1>
-      <p class="field__hint">
-        Tous les paramètres du fichier <span class="mono">.env</span>, modifiables simplement sans
-        édition manuelle.
-      </p>
+    <div class="title-row">
+      <h1 style="font-size: 1.35rem;">Réglages</h1>
+      <InfoTip text="Personnalisez l’accès Wi-Fi, les sauvegardes automatiques, les modules complémentaires et les mots de passe sans éditer de fichier manuellement." />
     </div>
 
     {#if isDirty}
       <span class="badge badge--busy">
         <span class="badge__dot"></span>
-        Modifications non enregistrées
+        Non enregistré
       </span>
     {/if}
   </div>
@@ -266,14 +253,8 @@
     {/each}
   </div>
 
-  {#if successBanner}
-    <div class="alert-success" style="margin-bottom: 16px;" role="status">
-      {successBanner}
-    </div>
-  {/if}
-
   {#if error}
-    <div style="margin-bottom: 16px;">
+    <div style="margin-bottom: 14px;">
       <ErrorCard
         {error}
         busy={busy}
@@ -288,21 +269,12 @@
     </div>
   {/if}
 
-  {#if busy && progress}
-    <div class="progress-box" style="margin-bottom: 16px;" role="status" aria-live="polite">
-      <div class="progress-box__top">
-        <span>{progress.label}</span>
-        <span class="mono tabular">{progress.percent} %</span>
-      </div>
-      <div class="progress-track">
-        <div class="progress-fill" style="width: {progress.percent}%;"></div>
-      </div>
-    </div>
-  {/if}
-
   {#if activeSection === "network"}
     <div class="field">
-      <span class="field__label">Accès réseau</span>
+      <div class="title-row">
+        <span class="field__label">Accès Wi-Fi et tablettes</span>
+        <InfoTip text="Choisissez si Ianseo est accessible depuis les tablettes d’arbitrage sur le même réseau Wi-Fi ou uniquement sur cet ordinateur." />
+      </div>
       <div class="grid-2">
         <button
           type="button"
@@ -311,10 +283,7 @@
           onclick={() => (draft.webBindAddress = "0.0.0.0")}
         >
           <span class="choice-card__title">Réseau local (tablettes et arbitres)</span>
-          <span class="choice-card__desc">
-            Ianseo est accessible depuis tous les appareils connectés au même réseau Wi-Fi ou
-            Ethernet (<span class="mono">0.0.0.0</span>).
-          </span>
+          <span class="choice-card__desc">Accessible sur le même Wi-Fi ou Ethernet.</span>
         </button>
 
         <button
@@ -324,15 +293,16 @@
           onclick={() => (draft.webBindAddress = "127.0.0.1")}
         >
           <span class="choice-card__title">Cet ordinateur uniquement</span>
-          <span class="choice-card__desc">
-            Ianseo reste strictement privé sur cet ordinateur (<span class="mono">127.0.0.1</span>).
-          </span>
+          <span class="choice-card__desc">Privé, aucun accès depuis d’autres appareils.</span>
         </button>
       </div>
     </div>
 
-    <div class="field" style="max-width: 360px;">
-      <label for="settings-port">Port d’accès web</label>
+    <div class="field" style="max-width: 320px;">
+      <div class="title-row">
+        <label for="settings-port">Port d’accès web</label>
+        <InfoTip text="Port utilisé dans l’adresse web (ex. 80 ou 8080). Changez-le uniquement si un autre programme l’occupe déjà." />
+      </div>
       <div class="input-row">
         <input
           id="settings-port"
@@ -343,11 +313,8 @@
           bind:value={draft.webPort}
           onchange={verifyPort}
         />
-        <button type="button" class="btn btn-secondary" onclick={verifyPort}>Vérifier</button>
+        <button type="button" class="btn btn-secondary btn--sm" onclick={verifyPort}>Vérifier</button>
       </div>
-      <span class="field__hint">
-        Port utilisé dans l’adresse de votre navigateur (ex. 80 ou 8080).
-      </span>
       {#if portCheck}
         {#if portCheck.available}
           <span class="field__hint" style="color: var(--success-ink); font-weight: 600;">
@@ -355,7 +322,7 @@
           </span>
         {:else}
           <div class="alert-warning" style="margin-top: 6px;">
-            Le port {portCheck.port} n’est pas disponible.
+            Le port {portCheck.port} est occupé.
             <button
               type="button"
               class="btn-link"
@@ -371,16 +338,13 @@
       {/if}
     </div>
 
-    <div
-      class="subcard"
-      style="margin-top: 20px;"
-    >
-      <h2 style="font-size: 1.05rem; margin-bottom: 6px;">Comportement à l’ouverture et à la fermeture</h2>
-      <p class="field__hint" style="margin-bottom: 12px;">
-        Ces préférences sont enregistrées immédiatement et ne nécessitent pas de redémarrer Ianseo.
-      </p>
+    <div class="subcard" style="margin-top: 14px;">
+      <div class="title-row" style="margin-bottom: 10px;">
+        <h2 style="font-size: 0.98rem;">Ouverture et fermeture</h2>
+        <InfoTip text="Préférences enregistrées immédiatement sans redémarrer Ianseo." />
+      </div>
 
-      <div class="field" style="margin-bottom: 10px;">
+      <div class="field" style="margin-bottom: 8px;">
         <label class="checkbox-row">
           <input
             type="checkbox"
@@ -389,13 +353,11 @@
             onchange={() =>
               updateDockerLifecycle(!snapshot.autoStartDockerConsent, snapshot.stopDockerOnExit)}
           />
-          <span>
-            Démarrer automatiquement Docker à l’ouverture d’Ianseo Docker (s’il était fermé)
-          </span>
+          <span>Ouvrir automatiquement le moteur au démarrage de l’application</span>
         </label>
       </div>
 
-      <div class="field" style="margin-bottom: 0;">
+      <div class="field" style="margin-bottom: 10px;">
         <label class="checkbox-row">
           <input
             type="checkbox"
@@ -404,12 +366,52 @@
             onchange={() =>
               updateDockerLifecycle(snapshot.autoStartDockerConsent, !snapshot.stopDockerOnExit)}
           />
-          <span>
-            Arrêter automatiquement Ianseo et Docker sans demander confirmation quand je ferme cette
-            fenêtre (décoché par défaut pour éviter de couper une compétition en cours)
-          </span>
+          <span>Arrêter automatiquement Ianseo sans demander en fermant la fenêtre</span>
         </label>
       </div>
+
+      {#if snapshot.workspace}
+        <div style="padding-top: 10px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <span class="field__hint">
+            Dossier : <span class="mono">{snapshot.workspace.path}</span>
+          </span>
+          <button
+            type="button"
+            class="btn btn-secondary btn--sm"
+            disabled={busy}
+            onclick={() => (confirmSwitchWs = !confirmSwitchWs)}
+          >
+            Changer de dossier
+          </button>
+        </div>
+
+        {#if confirmSwitchWs}
+          <div class="confirm-drawer" style="margin-bottom: 0;">
+            <p style="font-size: 0.85rem; margin-bottom: 8px;">
+              Revenir à l’assistant pour choisir un autre dossier Ianseo ? Vos données actuelles restent intactes.
+            </p>
+            <div class="actions-row">
+              <button
+                type="button"
+                class="btn btn-primary btn--sm"
+                onclick={() => {
+                  confirmSwitchWs = false;
+                  onSwitchWorkspace();
+                }}
+              >
+                Confirmer
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn--sm"
+                onclick={() => (confirmSwitchWs = false)}
+              >
+                Annuler
+              </button>
+            </div>
+          </div>
+        {/if}
+      {/if}
     </div>
   {:else if activeSection === "backups"}
     <div class="field">

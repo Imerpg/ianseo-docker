@@ -20,9 +20,10 @@
 
   interface Props {
     snapshot: DashboardSnapshot;
+    embedded?: boolean;
   }
 
-  let { snapshot }: Props = $props();
+  let { snapshot, embedded = false }: Props = $props();
 
   let entries = $state<LogEntry[]>([]);
   let serviceFilter = $state<"all" | "web" | "db">("all");
@@ -181,38 +182,34 @@
   }
 </script>
 
-<div class="card">
+<div class={embedded ? "" : "card"}>
   <div
-    style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 16px;"
+    style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;"
   >
-    <div>
-      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-        <h1 style="font-size: 1.45rem;">Journaux en direct</h1>
-        <span class={["badge", streaming && !paused ? "badge--healthy" : "badge--stopped"]}>
-          <span class="badge__dot"></span>
-          {#if !streaming}
-            Déconnecté
-          {:else if paused}
-            Défilement en pause
-          {:else}
-            En direct
-          {/if}
-        </span>
-      </div>
-      <p class="field__hint" style="margin-top: 4px;">
-        Suivez l’activité du serveur Ianseo et de la base de données. Les mots de passe sont
-        automatiquement masqués.
-      </p>
+    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+      {#if !embedded}
+        <h1 style="font-size: 1.35rem;">Journaux en direct</h1>
+      {/if}
+      <span class={["badge", streaming && !paused ? "badge--healthy" : "badge--stopped"]}>
+        <span class="badge__dot"></span>
+        {#if !streaming}
+          Déconnecté
+        {:else if paused}
+          En pause
+        {:else}
+          En direct
+        {/if}
+      </span>
     </div>
 
     <div class="actions-row">
       <button
         type="button"
-        class="btn btn-primary"
+        class="btn btn-primary btn--sm"
         disabled={exporting}
         onclick={handleExportReport}
       >
-        {exporting ? "Export…" : "Exporter un rapport d’aide (.txt)"}
+        {exporting ? "Export…" : "Exporter un rapport (.txt)"}
       </button>
     </div>
   </div>
