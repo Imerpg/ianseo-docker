@@ -43,6 +43,7 @@ pub struct DashboardSnapshot {
     pub docker: DockerDiagnostics,
     pub services: Vec<ServiceStatus>,
     pub has_existing_db_volume: bool,
+    pub backup_dir: String,
     pub local_url: String,
     pub lan_addresses: Vec<LanAddress>,
     pub last_error: Option<AppError>,
@@ -129,6 +130,7 @@ pub struct PendingAppUpdate {
 pub struct AppRuntimeState {
     pub preferences: RwLock<AppPreferences>,
     pub embedded_stack_dir: PathBuf,
+    pub embedded_stack_hash: Option<String>,
     pub active_operation: RwLock<Option<ActiveOperation>>,
     pub last_error: RwLock<Option<AppError>>,
     /// Serializes all mutating lifecycle operations (`start`, `stop`, `restart`, etc.).
@@ -143,9 +145,15 @@ pub struct AppRuntimeState {
 
 impl AppRuntimeState {
     pub fn new(preferences: AppPreferences, embedded_stack_dir: PathBuf) -> Self {
+        let embedded_stack_hash = if embedded_stack_dir.is_dir() {
+            crate::workspace::compute_stack_hash(&embedded_stack_dir).ok()
+        } else {
+            None
+        };
         Self {
             preferences: RwLock::new(preferences),
             embedded_stack_dir,
+            embedded_stack_hash,
             active_operation: RwLock::new(None),
             last_error: RwLock::new(None),
             operation_lock: Arc::new(Mutex::new(())),

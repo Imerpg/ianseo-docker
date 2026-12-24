@@ -169,7 +169,7 @@ fn linux_binary_exists(name: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn is_wsl_linux() -> bool {
+pub fn is_wsl_linux() -> bool {
     env::var_os("WSL_DISTRO_NAME").is_some()
         || std::fs::read_to_string("/proc/version")
             .map(|v| v.to_ascii_lowercase().contains("microsoft"))
@@ -188,6 +188,28 @@ pub fn is_valid_posix_username(name: &str) -> bool {
     bytes
         .iter()
         .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+#[cfg(target_os = "linux")]
+async fn resolve_linux_current_username() -> Result<String, AppError> {
+    let out = Command::new("id")
+        .arg("-un")
+        .output()
+        .await
+        .map_err(|e| AppError::validation(format!("Impossible d'identifier l'utilisateur Linux courant : {e}")))?;
+    if !out.status.success() {
+        return Err(AppError::validation(
+            "Impossible d'identifier l'utilisateur Linux courant via id -un.",
+        ));
+    }
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if is_valid_posix_username(&name) {
+        Ok(name)
+    } else {
+        Err(AppError::validation(
+            "Nom d'utilisateur Linux invalide pour l'attribution des droits Docker.",
+        ))
+    }
 }
 
 fn can_auto_install_docker() -> bool {
@@ -318,8 +340,9 @@ pub async fn launch_docker_desktop() -> Result<(), AppError> {
     }
 }
 
-/// Gracefully stop the Ianseo Compose stack and close Docker Desktop when the user closes
-/// the app in novice mode (`stop_docker_on_exit == true`), ONLY if no unrelated containers remain.
+/// Gracefully stop the Ianseo Compose stack (giving `web_prep.sh` up to 35s to finish its final
+/// competition backup) and gently ask Docker Desktop to stop ONLY if `compose stop` succeeded
+/// cleanly and no unrelated containers remain. Never force-kills Docker/MySQL processes.
 pub async fn shutdown_managed_docker_on_exit(
     custom_docker_path: Option<&str>,
     workspace_dir: Option<&Path>,
@@ -328,12 +351,13 @@ pub async fn shutdown_managed_docker_on_exit(
         return;
     };
 
+    let mut stack_stopped_cleanly = true;
     if let Some(ws) = workspace_dir {
         if ws.join("docker-compose.yml").is_file() {
             let mut stop_cmd = Command::new(&docker_bin);
             configure_command(&mut stop_cmd);
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(10),
+            stack_stopped_cleanly = tokio::time::timeout(
+                std::time::Duration::from_secs(35),
                 stop_cmd
                     .current_dir(ws)
                     .args(["compose", "stop"])
@@ -341,8 +365,16 @@ pub async fn shutdown_managed_docker_on_exit(
                     .stderr(Stdio::null())
                     .status(),
             )
-            .await;
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|s| s.success())
+            .unwrap_or(false);
         }
+    }
+
+    if !stack_stopped_cleanly {
+        return;
     }
 
     // Never close Docker Desktop if another non-Ianseo container is still running!
@@ -365,25 +397,24 @@ pub async fn shutdown_managed_docker_on_exit(
 
     #[cfg(target_os = "windows")]
     {
-        for proc_name in ["Docker Desktop.exe", "com.docker.backend.exe"] {
-            let mut kill_cmd = Command::new("taskkill");
-            configure_command(&mut kill_cmd);
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(3),
-                kill_cmd
-                    .args(["/IM", proc_name, "/T", "/F"])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status(),
-            )
-            .await;
-        }
+        // Graceful stop only — never `taskkill /F` Docker Desktop backend / InnoDB.
+        let mut desktop_stop = Command::new(&docker_bin);
+        configure_command(&mut desktop_stop);
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            desktop_stop
+                .args(["desktop", "stop"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status(),
+        )
+        .await;
     }
 
     #[cfg(target_os = "macos")]
     {
         let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
+            std::time::Duration::from_secs(5),
             Command::new("osascript")
                 .args(["-e", "quit app \"Docker\""])
                 .stdout(Stdio::null())
@@ -396,29 +427,59 @@ pub async fn shutdown_managed_docker_on_exit(
     #[cfg(target_os = "linux")]
     {
         if wsl_docker_desktop_exe().is_some() {
-            let taskkill = Path::new("/mnt/c/Windows/System32/taskkill.exe");
-            if taskkill.is_file() {
-                for proc_name in ["Docker Desktop.exe", "com.docker.backend.exe"] {
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_secs(3),
-                        Command::new(taskkill)
-                            .args(["/IM", proc_name, "/T", "/F"])
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status(),
-                    )
-                    .await;
-                }
-            }
+            let mut desktop_stop = Command::new(&docker_bin);
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                desktop_stop
+                    .args(["desktop", "stop"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status(),
+            )
+            .await;
         }
     }
 }
 
 #[cfg(target_os = "windows")]
-const WINDOWS_DOCKER_INSTALLER_URL: &str =
-    "https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe";
+fn windows_docker_installer_url() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "https://desktop.docker.com/win/main/arm64/Docker%20Desktop%20Installer.exe"
+    } else {
+        "https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe"
+    }
+}
 
-/// Download, install, and start Docker with user-approved elevation (Windows UAC or Linux pkexec).
+#[cfg(target_os = "windows")]
+async fn verify_windows_docker_signature(installer_path: &Path) -> Result<(), AppError> {
+    let mut ps = Command::new("powershell");
+    configure_command(&mut ps);
+    let out = ps
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$sig = Get-AuthenticodeSignature -LiteralPath $env:IANSEO_INSTALLER_PATH; \
+             if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -like '*Docker Inc*') { exit 0 } else { Write-Error ($sig.Status.ToString() + ': ' + $sig.SignerCertificate.Subject); exit 1 }",
+        ])
+        .env("IANSEO_INSTALLER_PATH", installer_path)
+        .output()
+        .await
+        .map_err(|e| {
+            AppError::workspace(format!(
+                "Impossible de vérifier la signature Authenticode de Docker Desktop : {e}"
+            ))
+        })?;
+    if !out.status.success() {
+        let err_detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(AppError::workspace(format!(
+            "La signature numérique officielle (Docker Inc.) de l'installeur téléchargé n'est pas valide ({err_detail}). Installation annulée par sécurité."
+        )));
+    }
+    Ok(())
+}
+
+/// Download, verify, install, and start Docker with user-approved elevation (Windows UAC or Linux pkexec).
 pub async fn install_and_start_docker<F>(
     custom_docker_path: Option<&str>,
     mut on_progress: F,
@@ -445,7 +506,7 @@ where
             .map_err(|e| AppError::workspace(format!("Erreur réseau : {e}")))?;
 
         let mut resp = client
-            .get(WINDOWS_DOCKER_INSTALLER_URL)
+            .get(windows_docker_installer_url())
             .send()
             .await
             .map_err(|e| {
@@ -462,19 +523,30 @@ where
         }
 
         let total_bytes = resp.content_length();
-        let installer_path = env::temp_dir().join("ianseo-docker-desktop-installer.exe");
+        let rand_suffix: u32 = rand::random();
+        let temp_dir = env::temp_dir().join(format!(
+            "ianseo-docker-install-{}-{rand_suffix:08x}",
+            std::process::id()
+        ));
+        tokio::fs::create_dir_all(&temp_dir).await.map_err(|e| {
+            AppError::workspace(format!("Impossible de créer le dossier temporaire : {e}"))
+        })?;
+        let installer_path = temp_dir.join("DockerDesktopInstaller.exe");
         let mut file = tokio::fs::File::create(&installer_path)
             .await
             .map_err(|e| {
+                let _ = std::fs::remove_dir_all(&temp_dir);
                 AppError::workspace(format!("Impossible de créer le fichier temporaire : {e}"))
             })?;
 
         let mut downloaded: u64 = 0;
         let mut last_pct: u8 = 5;
         while let Some(chunk) = resp.chunk().await.map_err(|e| {
+            let _ = std::fs::remove_dir_all(&temp_dir);
             AppError::workspace(format!("Téléchargement de Docker Desktop interrompu : {e}"))
         })? {
             file.write_all(&chunk).await.map_err(|e| {
+                let _ = std::fs::remove_dir_all(&temp_dir);
                 AppError::workspace(format!("Impossible d'écrire l'installeur Docker : {e}"))
             })?;
             downloaded = downloaded.saturating_add(chunk.len() as u64);
@@ -502,7 +574,21 @@ where
             operation: "docker-install".to_string(),
             step_index: 2,
             total_steps: 4,
-            percent: 60,
+            percent: 58,
+            label: "Vérification de la signature numérique Docker Inc.…".to_string(),
+            detail_line: None,
+        });
+
+        if let Err(err) = verify_windows_docker_signature(&installer_path).await {
+            let _ = std::fs::remove_dir_all(&temp_dir);
+            return Err(err);
+        }
+
+        on_progress(ProgressEvent {
+            operation: "docker-install".to_string(),
+            step_index: 2,
+            total_steps: 4,
+            percent: 62,
             label: "Installation de Docker Desktop (validez la fenêtre Windows si demandée)…"
                 .to_string(),
             detail_line: None,
@@ -515,7 +601,7 @@ where
             .output()
             .await;
 
-        let _ = std::fs::remove_file(&installer_path);
+        let _ = std::fs::remove_dir_all(&temp_dir);
 
         let install_out = install_out.map_err(|e| {
             AppError::workspace(format!("Impossible de lancer l'installeur Docker : {e}"))
@@ -592,14 +678,7 @@ where
             ));
         }
 
-        let username = env::var("USER")
-            .ok()
-            .filter(|u| is_valid_posix_username(u))
-            .ok_or_else(|| {
-                AppError::validation(
-                    "Impossible de déterminer un nom d'utilisateur Linux valide pour attribuer les droits Docker.",
-                )
-            })?;
+        let username = resolve_linux_current_username().await?;
 
         on_progress(ProgressEvent {
             operation: "docker-install".to_string(),
@@ -709,12 +788,7 @@ pub async fn fix_linux_docker_permissions(
                 "Exécutez dans un terminal : sudo usermod -aG docker $USER puis reconnectez votre session.",
             ));
         }
-        let username = env::var("USER")
-            .ok()
-            .filter(|u| is_valid_posix_username(u))
-            .ok_or_else(|| {
-                AppError::validation("Nom d'utilisateur Linux invalide.")
-            })?;
+        let username = resolve_linux_current_username().await?;
 
         let script = r#"set -e
 systemctl enable --now docker
@@ -756,6 +830,68 @@ fi
             reboot_recommended: false,
             message: "Cette opération concerne uniquement Linux.".to_string(),
         })
+    }
+}
+
+/// Verify that `https://ianseo.net/Release/Ianseo_<version>.zip` actually exists and is reachable
+/// BEFORE destroying `web_volume` during a targeted version reinstall.
+pub async fn check_ianseo_release_reachable(
+    docker_bin: &Path,
+    workspace_dir: &Path,
+    version: &str,
+    web_running: bool,
+) -> Result<(), AppError> {
+    let url = format!("https://ianseo.net/Release/Ianseo_{version}.zip");
+
+    // Prefer checking via the running `web` container (always has `curl`), else fall back to host `curl`.
+    let out = if web_running {
+        let mut cmd = Command::new(docker_bin);
+        configure_command(&mut cmd);
+        cmd.current_dir(workspace_dir)
+            .args([
+                "compose",
+                "exec",
+                "-T",
+                "web",
+                "curl",
+                "-fsIL",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "20",
+                &url,
+            ])
+            .output()
+            .await
+    } else {
+        let mut cmd = Command::new("curl");
+        configure_command(&mut cmd);
+        cmd.args([
+            "-fsIL",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "20",
+            &url,
+        ])
+        .output()
+        .await
+    };
+
+    match out {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => {
+            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            Err(AppError::validation(format!(
+                "L'archive officielle Ianseo_{version}.zip est introuvable ou injoignable sur ianseo.net. Vos fichiers actuels n'ont pas été modifiés. ({stderr})"
+            )))
+        }
+        Err(_) => {
+            // Host curl unavailable while web stopped — refuse blindly wiping web_volume offline
+            Err(AppError::validation(format!(
+                "Impossible de vérifier la disponibilité de Ianseo_{version}.zip sur ianseo.net. Démarrez Ianseo ou vérifiez votre connexion Internet avant de réinstaller."
+            )))
+        }
     }
 }
 

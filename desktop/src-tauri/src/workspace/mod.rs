@@ -32,7 +32,7 @@ pub struct AppPreferences {
     pub auto_update_app: bool,
     #[serde(default)]
     pub auto_start_docker_consent: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub stop_docker_on_exit: bool,
 }
 
@@ -45,7 +45,7 @@ impl Default for AppPreferences {
             deployed_stack_hash: None,
             auto_update_app: true,
             auto_start_docker_consent: false,
-            stop_docker_on_exit: true,
+            stop_docker_on_exit: false,
         }
     }
 }
@@ -197,6 +197,14 @@ pub fn resolve_backup_dir(workspace_dir: &Path) -> PathBuf {
 }
 
 pub fn inspect_workspace(dir: &Path, embedded_stack_root: Option<&Path>) -> WorkspaceInspection {
+    let embedded_hash = embedded_stack_root.and_then(|p| compute_stack_hash(p).ok());
+    inspect_workspace_with_hash(dir, embedded_hash.as_deref())
+}
+
+pub fn inspect_workspace_with_hash(
+    dir: &Path,
+    embedded_stack_hash: Option<&str>,
+) -> WorkspaceInspection {
     let exists = dir.is_dir();
     let is_valid_stack = exists
         && dir.join("docker-compose.yml").is_file()
@@ -210,13 +218,10 @@ pub fn inspect_workspace(dir: &Path, embedded_stack_root: Option<&Path>) -> Work
         0
     };
 
-    let stack_update_available = match (is_valid_stack, embedded_stack_root) {
-        (true, Some(embedded)) => {
-            match (compute_stack_hash(dir), compute_stack_hash(embedded)) {
-                (Ok(local), Ok(bundled)) => local != bundled,
-                _ => false,
-            }
-        }
+    let stack_update_available = match (is_valid_stack, embedded_stack_hash) {
+        (true, Some(bundled)) => compute_stack_hash(dir)
+            .map(|local| local != bundled)
+            .unwrap_or(false),
         _ => false,
     };
 
@@ -232,9 +237,19 @@ pub fn inspect_workspace(dir: &Path, embedded_stack_root: Option<&Path>) -> Work
     }
 }
 
+const MAX_STACK_BACKUPS: usize = 5;
+
+fn prune_stack_backups(workspace_dir: &Path) {
+    let backups = list_stack_backups(workspace_dir);
+    for old in backups.into_iter().skip(MAX_STACK_BACKUPS) {
+        let _ = fs::remove_dir_all(&old.path);
+    }
+}
+
 /// Deploy (or update) the bundled `ianseo-docker` stack files into `target_dir`.
 /// Never touches `.env`, `.env.bak`, or `backups/`. If any stack file already exists
-/// with different content, a timestamped backup is saved into `.app-backup/`.
+/// with different content, a complete timestamped snapshot of all existing stack files
+/// is saved into `.app-backup/` so multi-hop rollbacks stay consistent.
 pub fn deploy_embedded_stack(
     embedded_stack_root: &Path,
     target_dir: &Path,
@@ -252,26 +267,37 @@ pub fn deploy_embedded_stack(
         )
     })?;
 
-    let mut backup_dir: Option<PathBuf> = None;
-    let mut files_written = 0usize;
-
-    for rel in STACK_FILES {
+    // Check first whether any existing stack file will be overwritten.
+    let mut needs_backup = false;
+    let mut pending_files: Vec<(&str, Vec<u8>)> = Vec::with_capacity(STACK_FILES.len());
+    for &rel in STACK_FILES {
         let src = embedded_stack_root.join(rel);
         let dst = target_dir.join(rel);
         let new_bytes = fs::read(&src).map_err(|e| {
             format!("Fichier interne de la stack introuvable ({rel}) : {e}")
         })?;
-
         if dst.is_file() {
             let existing_bytes = fs::read(&dst).unwrap_or_default();
             if existing_bytes == new_bytes {
                 continue;
             }
-            let bkp_root = backup_dir.get_or_insert_with(|| {
-                target_dir
-                    .join(".app-backup")
-                    .join(Utc::now().format("%Y%m%d-%H%M%S").to_string())
-            });
+            needs_backup = true;
+        }
+        pending_files.push((rel, new_bytes));
+    }
+
+    let mut backup_dir: Option<PathBuf> = None;
+    if needs_backup {
+        let bkp_root = target_dir
+            .join(".app-backup")
+            .join(Utc::now().format("%Y%m%d-%H%M%S").to_string());
+        for &rel in STACK_FILES {
+            let dst = target_dir.join(rel);
+            if !dst.is_file() {
+                continue;
+            }
+            let existing_bytes = fs::read(&dst)
+                .map_err(|e| format!("Impossible de lire l'ancien fichier {rel} : {e}"))?;
             let bkp_file = bkp_root.join(rel);
             if let Some(parent) = bkp_file.parent() {
                 fs::create_dir_all(parent)
@@ -280,7 +306,13 @@ pub fn deploy_embedded_stack(
             fs::write(&bkp_file, &existing_bytes)
                 .map_err(|e| format!("Impossible de sauvegarder l'ancien fichier {rel} : {e}"))?;
         }
+        backup_dir = Some(bkp_root);
+        prune_stack_backups(target_dir);
+    }
 
+    let mut files_written = 0usize;
+    for (rel, new_bytes) in pending_files {
+        let dst = target_dir.join(rel);
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Impossible de créer le dossier {} : {e}", parent.display()))?;
@@ -511,7 +543,7 @@ mod tests {
         let legacy = load_preferences_from(&legacy_path);
         assert!(legacy.auto_update_app);
         assert!(!legacy.auto_start_docker_consent);
-        assert!(legacy.stop_docker_on_exit);
+        assert!(!legacy.stop_docker_on_exit);
     }
 
     #[test]

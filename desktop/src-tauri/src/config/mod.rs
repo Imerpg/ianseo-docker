@@ -180,14 +180,14 @@ impl Default for EnvSettings {
             ianseo_version: "20250210".to_string(),
             ianseo_zip_sha256: String::new(),
             web_port: 80,
-            web_bind_address: "0.0.0.0".to_string(),
+            web_bind_address: "127.0.0.1".to_string(),
             mysql_database: "ianseo".to_string(),
             mysql_user: "ianseo".to_string(),
             mysql_password: "ianseo".to_string(),
             mysql_root_password: "ianseo_root".to_string(),
             db_host: default_db_host(),
             mysql_ssl_skip: true,
-            ianseo_auto_update: true,
+            ianseo_auto_update: false,
             ianseo_url: default_ianseo_url(),
             ianseo_update_user: String::new(),
             ianseo_update_pass: String::new(),
@@ -200,7 +200,7 @@ impl Default for EnvSettings {
             ianseo_backup_pictures: true,
             ianseo_backup_keep: 10,
             ianseo_auto_import: true,
-            ianseo_import_overwrite: true,
+            ianseo_import_overwrite: false,
         }
     }
 }
@@ -732,6 +732,23 @@ fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
             .map_err(|e| format!("Erreur d'écriture dans {} : {e}", path.display()))?;
         file.sync_all()
             .map_err(|e| format!("Erreur de synchronisation disque : {e}"))?;
+        drop(file);
+
+        // Restrict NTFS ACLs to the current Windows user (best-effort; never leaks passwords).
+        #[cfg(target_os = "windows")]
+        if let Ok(username) = std::env::var("USERNAME") {
+            let trimmed = username.trim();
+            if !trimmed.is_empty() && !trimmed.contains(['/', '\\', '"', ';', '&', '|']) {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let grant_arg = format!("{trimmed}:(R,W)");
+                let _ = std::process::Command::new("icacls")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .arg(path)
+                    .args(["/inheritance:r", "/grant:r", &grant_arg])
+                    .output();
+            }
+        }
         Ok(())
     }
 }
@@ -820,6 +837,11 @@ MYSQL_PASSWORD=oldpass
     #[test]
     fn security_warnings_flag_default_passwords_on_lan() {
         let mut s = EnvSettings::default();
+        // Safe default binds localhost only
+        assert!(!s.security_warnings().exposed_on_lan);
+        assert!(!s.security_warnings().high_risk);
+
+        s.web_bind_address = "0.0.0.0".to_string();
         let w = s.security_warnings();
         assert!(w.uses_default_mysql_password);
         assert!(w.uses_default_root_password);

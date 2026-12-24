@@ -82,7 +82,19 @@ jobs:
           TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
         run: |
           if [ "$HAS_SIGNING_KEY" = "true" ]; then
-            node -e 'const fs=require("fs"); fs.writeFileSync("desktop/src-tauri/tauri.updater.json", JSON.stringify({bundle:{createUpdaterArtifacts:true}, plugins:{updater:{pubkey:process.env.TAURI_UPDATER_PUBKEY||""}}}));'
+            node -e '
+              const fs = require("fs");
+              const base = JSON.parse(fs.readFileSync("desktop/src-tauri/tauri.conf.json", "utf8"));
+              const pubkey = (process.env.TAURI_UPDATER_PUBKEY || base.plugins?.updater?.pubkey || "").trim();
+              if (!pubkey) {
+                console.error("ERROR: TAURI_SIGNING_PRIVATE_KEY is set, but no updater pubkey was found in vars.TAURI_UPDATER_PUBKEY or tauri.conf.json");
+                process.exit(1);
+              }
+              fs.writeFileSync("desktop/src-tauri/tauri.updater.json", JSON.stringify({
+                bundle: { createUpdaterArtifacts: true },
+                plugins: { updater: { pubkey } }
+              }));
+            '
             echo "extra_args=--config src-tauri/tauri.updater.json" >> "$GITHUB_OUTPUT"
           else
             echo "extra_args=" >> "$GITHUB_OUTPUT"
