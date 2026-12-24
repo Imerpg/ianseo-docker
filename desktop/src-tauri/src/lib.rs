@@ -68,6 +68,8 @@ pub fn run() {
             commands::inspect_workspace_dir,
             commands::check_docker_status,
             commands::launch_docker,
+            commands::install_docker_automatically,
+            commands::fix_docker_linux_permissions,
             commands::check_port_availability,
             commands::recommend_port,
             commands::generate_passwords,
