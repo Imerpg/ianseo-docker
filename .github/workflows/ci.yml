@@ -61,17 +61,30 @@ jobs:
           echo "$headers" | grep -qi "^X-Frame-Options: SAMEORIGIN"
           echo "$headers" | grep -qi "^Referrer-Policy: strict-origin-when-cross-origin"
 
-          # Dangerous / sensitive Ianseo endpoints are blocked (403)
+          # Dangerous / sensitive Ianseo endpoints, dotfiles, and remote /ianseo/Update/ are blocked (403)
           for path in \
             /ianseo/info.php \
             /ianseo/RepairXAMPP.php \
             /ianseo/Install/ \
             /ianseo/Common/config.inc.php \
-            /ianseo/Modules/Help/RepairTables.php; do
+            /ianseo/Modules/Help/RepairTables.php \
+            /ianseo/.ianseo_extracted \
+            /ianseo/Update/; do
             code=$(curl -sS -o /dev/null -w "%{http_code}" "http://localhost${path}")
             echo "GET ${path} -> HTTP ${code}"
             test "$code" -eq 403
           done
+
+          # /ianseo/Update/ remains reachable strictly from inside container localhost
+          local_update_code=$(docker compose exec -T web curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1/ianseo/Update/)
+          echo "Container localhost GET /ianseo/Update/ -> HTTP ${local_update_code}"
+          test "$local_update_code" -eq 200 -o "$local_update_code" -eq 302
+
+          # Update-resilient Apache UI overlay assets are served and injected into HTML
+          overlay_code=$(curl -sS -o /dev/null -w "%{http_code}" http://localhost/ianseo-overlay/overlay.css)
+          echo "GET /ianseo-overlay/overlay.css -> HTTP ${overlay_code}"
+          test "$overlay_code" -eq 200
+          curl -sS -L http://localhost/ianseo/ | grep -q "/ianseo-overlay/overlay.css"
 
       - name: Verify hardened file permissions (no world-writable files)
         run: |
@@ -79,7 +92,7 @@ jobs:
           echo "World-writable entries under /var/www/html/ianseo: ${ww_count}"
           test "$ww_count" -eq 0
 
-      - name: Verify competition backup, skip-unchanged, modified re-import, wipe recovery & archive
+      - name: Verify competition backup, data-safety guards, targeted restore, wipe recovery & archive
         run: |
           wait_healthy() {
             for i in $(seq 1 60); do
@@ -111,7 +124,7 @@ jobs:
           docker compose exec -T web ianseo-backup status | grep -q "CITEST01.*in-sync"
           docker compose exec -T web ianseo-backup status | grep -q "22222222.*in-sync"
 
-          # Save v1 archive copy for the modified-file re-import test below
+          # Save v1 archive copy for the safety & targeted-restore tests below
           cp backups/competitions/CITEST01.ianseo /tmp/ci_test_v1.ianseo
 
           # 3. Verify idempotent restart skips both unchanged competitions
@@ -119,26 +132,45 @@ jobs:
           wait_healthy
           docker compose logs --tail=60 web | grep -q "import summary: imported=0, updated=0, skipped=2, errors=0"
 
-          # 4. Update competition in DB -> export v2 -> replace file with v1 -> restart triggers re-import + pre-import snapshot
+          # 4a. Safe default (IANSEO_IMPORT_OVERWRITE=0) + missing .sync_state.json must NOT overwrite newer DB data
           db_query "UPDATE Tournament SET ToName='CI Backup Test v2' WHERE ToCode='CITEST01';"
           docker compose exec -T web ianseo-backup export
           sleep 1
           cp /tmp/ci_test_v1.ianseo backups/competitions/CITEST01.ianseo
+          rm -f backups/.sync_state.json
           docker compose restart web
           wait_healthy
-          restored_name=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='CITEST01';")
-          echo "Name after modified-file re-import: ${restored_name}"
-          test "$restored_name" = "CI Backup Test v1"
-          ls backups/history/CITEST01_*_pre-import.ianseo
+          protected_name=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='CITEST01';")
+          echo "Name after stale file + lost sync_state restart: ${protected_name}"
+          test "$protected_name" = "CI Backup Test v2"
 
-          # 5. Simulate full volume wipe (down -v) while keeping ./backups -> startup auto-imports both competitions
+          # 4b. Targeted single-competition restore (--force --file=CITEST01.ianseo) restores CITEST01 with pre-import snapshot
+          #     without touching unrelated competition 22222222
+          db_query "UPDATE Tournament SET ToName='Numeric Code Test v2' WHERE ToCode='22222222';"
+          cp /tmp/ci_test_v1.ianseo backups/competitions/CITEST01.ianseo
+          docker compose exec -T web ianseo-backup import --force --file=CITEST01.ianseo
+          restored_name=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='CITEST01';")
+          untouched_num=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='22222222';")
+          echo "After targeted restore: CITEST01=${restored_name} / 22222222=${untouched_num}"
+          test "$restored_name" = "CI Backup Test v1"
+          test "$untouched_num" = "Numeric Code Test v2"
+          ls backups/history/CITEST01_*_pre-import.ianseo
+          docker compose exec -T web ianseo-backup export
+
+          # 4c. With IANSEO_AUTO_IMPORT=0 and an empty DB, startup export must NEVER archive existing .ianseo backups
           docker compose down -v
-          docker compose up -d --wait --wait-timeout 360
+          IANSEO_AUTO_IMPORT=0 docker compose up -d --wait --wait-timeout 360
+          test -s backups/competitions/CITEST01.ianseo
+          test -s backups/competitions/22222222.ianseo
+          test ! -d backups/archived || test -z "$(ls -A backups/archived)"
+
+          # 5. Re-enable IANSEO_AUTO_IMPORT=1 on the wiped DB -> startup auto-imports both competitions
+          IANSEO_AUTO_IMPORT=1 docker compose up -d --wait --wait-timeout 360
           recovered_name=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='CITEST01';")
           recovered_num=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='22222222';")
           echo "Names after full DB wipe recovery: ${recovered_name} / ${recovered_num}"
           test "$recovered_name" = "CI Backup Test v1"
-          test "$recovered_num" = "Numeric Code Test"
+          test "$recovered_num" = "Numeric Code Test v2"
 
           # 6. Delete competitions in DB -> export archives backups so next restart does not resurrect them
           db_query "DELETE FROM Tournament WHERE ToCode IN ('CITEST01', '22222222');"

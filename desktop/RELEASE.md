@@ -46,17 +46,17 @@ Les bundles générés se trouvent dans `desktop/src-tauri/target/release/bundle
 
 ## 2. Publier une release multi-OS (GitHub Actions)
 
-Le workflow [`.github/workflows/release-desktop.yml`](../.github/workflows/release-desktop.yml) construit automatiquement :
+Le workflow [`.github/workflows/release-desktop.yml`](../.github/workflows/release-desktop.yml) construit actuellement automatiquement :
 - **Windows x64** : `*-setup.exe` (NSIS en français) et `.msi`
-- **macOS Apple Silicon (`aarch64`) & Intel (`x86_64`)** : `.dmg`
 - **Linux (`ubuntu-22.04` LTS)** : `.deb` et `.AppImage`
+- **macOS (`aarch64` & `x86_64`)** : temporairement commenté dans le workflow en attendant l’ajout de `icon.icns` et de la notarisation Apple (compilable localement via `npm run tauri build`).
 
 Pour déclencher une publication (brouillon sur GitHub Releases) :
 1. Incrémenter la version dans `desktop/package.json`, `desktop/src-tauri/Cargo.toml` et `desktop/src-tauri/tauri.conf.json`.
 2. Créer et pousser un tag :
    ```sh
-   git tag desktop-v0.1.0
-   git push origin desktop-v0.1.0
+   git tag desktop-v0.2.0
+   git push origin desktop-v0.2.0
    ```
 3. Vérifier le brouillon dans **GitHub → Releases**, puis publier.
 
@@ -64,7 +64,7 @@ Pour déclencher une publication (brouillon sur GitHub Releases) :
 
 ## 3. Activer la mise à jour automatique signée (Ed25519 — gratuit)
 
-L’auto-updater Tauri v2 vérifie cryptographiquement chaque mise à jour grâce à une paire de clés Ed25519 (`minisign`) indépendante des certificats OS :
+L’auto-updater Tauri v2 vérifie cryptographiquement chaque mise à jour grâce à une paire de clés Ed25519 (`minisign`) indépendante des certificats OS. La clé publique est embarquée dans `desktop/src-tauri/tauri.conf.json` (et surchargeable par `vars.TAURI_UPDATER_PUBKEY`) :
 
 1. Générer la paire de clés (une seule fois, en local) :
    ```sh
@@ -74,8 +74,8 @@ L’auto-updater Tauri v2 vérifie cryptographiquement chaque mise à jour grâc
 2. Dans **GitHub → Settings → Secrets and variables → Actions** :
    - **Secret** `TAURI_SIGNING_PRIVATE_KEY` : contenu de `~/.tauri/ianseo-docker.key`
    - **Secret** `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` : mot de passe choisi lors de la génération
-   - **Variable** `TAURI_UPDATER_PUBKEY` : contenu de `~/.tauri/ianseo-docker.key.pub`
-3. Dès le prochain tag `desktop-v*`, le workflow active automatiquement `createUpdaterArtifacts: true`, signe les binaires et publie `latest.json` dans la GitHub Release.
+   - **Variable** `TAURI_UPDATER_PUBKEY` : contenu de `~/.tauri/ianseo-docker.key.pub` (à synchroniser avec `tauri.conf.json` en cas de rotation)
+3. Dès le prochain tag `desktop-v*`, le workflow vérifie la présence d’une clé publique non vide, active `createUpdaterArtifacts: true`, signe les binaires et publie `latest.json` dans la GitHub Release.
 
 ---
 
