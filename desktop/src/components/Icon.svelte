@@ -27,7 +27,9 @@
     | "download"
     | "wifi"
     | "lock"
-    | "alert";
+    | "alert"
+    | "menu"
+    | "alert-circle";
 
   interface Props {
     name: IconName;
@@ -157,5 +159,13 @@
     <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
     <path d="M12 9v4" />
     <circle cx="12" cy="17" r="1" fill="currentColor" stroke="none" />
+  {:else if name === "menu"}
+    <line x1="4" y1="7" x2="20" y2="7" />
+    <line x1="4" y1="12" x2="20" y2="12" />
+    <line x1="4" y1="17" x2="20" y2="17" />
+  {:else if name === "alert-circle"}
+    <circle cx="12" cy="12" r="9.5" />
+    <line x1="12" y1="7.5" x2="12" y2="13" />
+    <circle cx="12" cy="16.5" r="1" fill="currentColor" stroke="none" />
   {/if}
 </svg>

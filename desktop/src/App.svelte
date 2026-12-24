@@ -39,12 +39,25 @@
 
   const THEME_STORAGE_KEY = "ianseo-docker-theme";
 
-  const mainNav: { id: ActiveTab; label: string; icon: IconName; spaced?: boolean }[] = [
+  const primaryNav: { id: "dashboard" | "backups" | "update"; label: string; icon: IconName }[] = [
     { id: "dashboard", label: "Accueil", icon: "home" },
     { id: "backups", label: "Sauvegardes", icon: "archive" },
     { id: "update", label: "Mise à jour", icon: "update" },
-    { id: "app", label: "Application", icon: "app" },
-    { id: "advanced", label: "Avancé", icon: "sliders", spaced: true },
+  ];
+
+  const settingsSubNav: { id: SettingsSection; label: string }[] = [
+    { id: "network", label: "Accès réseau" },
+    { id: "backups", label: "Sauvegarde auto" },
+    { id: "modules", label: "Modules tiers" },
+    { id: "database", label: "Base de données" },
+  ];
+
+  const advancedSubNav: { id: AdvancedSection; label: string; danger?: boolean }[] = [
+    { id: "server", label: "Version & serveur" },
+    { id: "sql", label: "Base SQL" },
+    { id: "logs", label: "Journaux" },
+    { id: "system", label: "Paramètres système" },
+    { id: "reset", label: "Réinitialisation", danger: true },
   ];
 
   let snapshot = $state<DashboardSnapshot | null>(null);
@@ -53,13 +66,16 @@
   let activeTab = $state<ActiveTab>("dashboard");
   let settingsSection = $state<SettingsSection>("network");
   let advancedSection = $state<AdvancedSection>("server");
+  let settingsMenuOpen = $state(false);
+  let advancedMenuOpen = $state(false);
   let appVersion = $state("");
 
-  // Desktop app update state
+  // Desktop app update state & footer popup
   let availableUpdate = $state<AppUpdateInfo | null>(null);
   let updateProgress = $state<AppUpdateProgressEvent | null>(null);
   let updateDismissed = $state(false);
   let applyingUpdate = $state(false);
+  let appInfoPopupVisible = $state(false);
 
   // Global bottom-right progress & live console popup
   let globalProgress = $state<ProgressEvent | null>(null);
@@ -67,7 +83,7 @@
   let globalDoneMessage = $state<string | null>(null);
   let toastAutoHideTimer: number | null = null;
 
-  // Single-button theme cycler with brief popup label
+  // Single-button theme cycler with popup label
   let theme = $state<ThemeChoice>("system");
   let themePopupVisible = $state(false);
   let themePopupTimer: number | null = null;
@@ -143,22 +159,29 @@
     }, 5000);
   }
 
-  function handleNavKeydown(event: KeyboardEvent, index: number) {
-    let nextIndex: number | null = null;
-    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
-      nextIndex = (index + 1) % mainNav.length;
-    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
-      nextIndex = (index - 1 + mainNav.length) % mainNav.length;
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = mainNav.length - 1;
+  function openSettingsSection(section: SettingsSection) {
+    settingsSection = section;
+    settingsMenuOpen = true;
+    activeTab = "settings";
+  }
+
+  function openAdvancedSection(section: AdvancedSection) {
+    advancedSection = section;
+    advancedMenuOpen = true;
+    activeTab = "advanced";
+  }
+
+  function toggleSettingsMenu() {
+    settingsMenuOpen = !settingsMenuOpen;
+    if (settingsMenuOpen && activeTab !== "settings") {
+      activeTab = "settings";
     }
-    if (nextIndex !== null) {
-      event.preventDefault();
-      const target = mainNav[nextIndex];
-      activeTab = target.id;
-      document.getElementById(`tab-${target.id}`)?.focus();
+  }
+
+  function toggleAdvancedMenu() {
+    advancedMenuOpen = !advancedMenuOpen;
+    if (advancedMenuOpen && activeTab !== "advanced") {
+      activeTab = "advanced";
     }
   }
 
@@ -260,16 +283,6 @@
     await refreshSnapshot();
   }
 
-  function openSettingsSection(section: SettingsSection) {
-    settingsSection = section;
-    activeTab = "settings";
-  }
-
-  function openAdvancedLogs() {
-    advancedSection = "logs";
-    activeTab = "advanced";
-  }
-
   onMount(() => {
     try {
       const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
@@ -357,48 +370,93 @@
           <span class="sidebar__brand-name">Ianseo Docker</span>
         </div>
 
-        <nav aria-label="Sections" style="flex: 1; display: flex; flex-direction: column;">
-          <div class="nav-rail" role="tablist" aria-orientation="vertical">
-            {#each mainNav as tab, idx}
-              <button
-                id={`tab-${tab.id}`}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === tab.id}
-                aria-controls="main-panel"
-                tabindex={activeTab === tab.id ? 0 : -1}
-                class={[
-                  "nav-item",
-                  activeTab === tab.id && "nav-item--active",
-                  tab.spaced && "nav-item--spaced",
-                ]}
-                onclick={() => (activeTab = tab.id)}
-                onkeydown={(e) => handleNavKeydown(e, idx)}
-              >
-                <Icon name={tab.icon} size={17} />
-                <span>{tab.label}</span>
-                {#if tab.id === "app" && hasAppUpdateBadge}
-                  <span class="nav-item__dot" aria-label="Mise à jour disponible"></span>
-                {/if}
-              </button>
-            {/each}
-          </div>
-        </nav>
-
-        <!-- Pied de sidebar : roue crantée Réglages + bouton Thème unifié -->
-        <div class="sidebar__footer">
-          <div class="sidebar__footer-actions">
+        <nav class="nav-rail" aria-label="Sections">
+          <!-- Pages principales simples -->
+          {#each primaryNav as tab}
             <button
               type="button"
-              class={["icon-btn", activeTab === "settings" ? "icon-btn--active" : "icon-btn--ghost"]}
-              aria-label="Réglages"
-              aria-pressed={activeTab === "settings"}
-              title="Réglages"
-              onclick={() => (activeTab = "settings")}
+              aria-current={activeTab === tab.id ? "page" : undefined}
+              class={["nav-item", activeTab === tab.id && "nav-item--active"]}
+              onclick={() => (activeTab = tab.id)}
             >
-              <Icon name="settings" size={18} />
+              <Icon name={tab.icon} size={17} />
+              <span>{tab.label}</span>
             </button>
+          {/each}
 
+          <hr class="nav-divider" />
+
+          <!-- Menu Réglages (dépliable dans la sidebar) -->
+          <button
+            type="button"
+            aria-expanded={settingsMenuOpen}
+            class={["nav-item", activeTab === "settings" && !settingsMenuOpen && "nav-item--active"]}
+            onclick={toggleSettingsMenu}
+          >
+            <Icon name="settings" size={17} />
+            <span>Réglages</span>
+            <span class="nav-item__chevron">
+              <Icon name={settingsMenuOpen ? "chevron-up" : "chevron-down"} size={15} />
+            </span>
+          </button>
+
+          {#if settingsMenuOpen}
+            <div class="nav-sublist" role="group" aria-label="Sous-sections Réglages">
+              {#each settingsSubNav as sub}
+                <button
+                  type="button"
+                  aria-current={activeTab === "settings" && settingsSection === sub.id ? "page" : undefined}
+                  class={[
+                    "nav-subitem",
+                    activeTab === "settings" && settingsSection === sub.id && "nav-subitem--active",
+                  ]}
+                  onclick={() => openSettingsSection(sub.id)}
+                >
+                  <span>{sub.label}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+
+          <!-- Menu Avancé (icône burger, dépliable dans la sidebar, bords arrondis identiques) -->
+          <button
+            type="button"
+            aria-expanded={advancedMenuOpen}
+            class={["nav-item", activeTab === "advanced" && !advancedMenuOpen && "nav-item--active"]}
+            onclick={toggleAdvancedMenu}
+          >
+            <Icon name="menu" size={17} />
+            <span>Avancé</span>
+            <span class="nav-item__chevron">
+              <Icon name={advancedMenuOpen ? "chevron-up" : "chevron-down"} size={15} />
+            </span>
+          </button>
+
+          {#if advancedMenuOpen}
+            <div class="nav-sublist" role="group" aria-label="Sous-sections Avancé">
+              {#each advancedSubNav as sub}
+                <button
+                  type="button"
+                  aria-current={activeTab === "advanced" && advancedSection === sub.id ? "page" : undefined}
+                  class={[
+                    "nav-subitem",
+                    sub.danger && "nav-subitem--danger",
+                    activeTab === "advanced" &&
+                      advancedSection === sub.id &&
+                      (sub.danger ? "nav-subitem--danger-active" : "nav-subitem--active"),
+                  ]}
+                  onclick={() => openAdvancedSection(sub.id)}
+                >
+                  <span>{sub.label}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </nav>
+
+        <!-- Pied de sidebar : Thème unifié à gauche, Version + icône (!) « Plus sur l'app » à droite -->
+        <div class="sidebar__footer">
+          <div class="sidebar__footer-actions">
             <div class="theme-btn-wrap">
               <button
                 type="button"
@@ -419,17 +477,40 @@
             </div>
           </div>
 
-          {#if appVersion}
-            <button
-              type="button"
-              class="btn-link mono tabular"
-              style="font-size: 0.76rem; color: var(--text-muted);"
-              title="Voir les informations de l'application"
-              onclick={() => (activeTab = "app")}
-            >
-              v{appVersion}
-            </button>
-          {/if}
+          <div class="sidebar__version-group">
+            {#if appVersion}
+              <span class="field__hint mono tabular" style="font-size: 0.76rem;">v{appVersion}</span>
+            {/if}
+
+            <div class="theme-btn-wrap">
+              <button
+                type="button"
+                class={[
+                  "icon-btn",
+                  activeTab === "app" ? "icon-btn--active" : "icon-btn--ghost",
+                ]}
+                style="position: relative;"
+                aria-label="Plus sur l’app"
+                aria-current={activeTab === "app" ? "page" : undefined}
+                onclick={() => (activeTab = "app")}
+                onmouseenter={() => (appInfoPopupVisible = true)}
+                onmouseleave={() => (appInfoPopupVisible = false)}
+                onfocus={() => (appInfoPopupVisible = true)}
+                onblur={() => (appInfoPopupVisible = false)}
+              >
+                <Icon name="alert-circle" size={18} />
+                {#if hasAppUpdateBadge}
+                  <span class="icon-btn__badge" aria-label="Mise à jour disponible"></span>
+                {/if}
+              </button>
+
+              {#if appInfoPopupVisible}
+                <span class="theme-popup theme-popup--right" role="tooltip">
+                  {hasAppUpdateBadge ? "Mise à jour — Plus sur l’app" : "Plus sur l’app"}
+                </span>
+              {/if}
+            </div>
+          </div>
         </div>
       </aside>
 
@@ -523,55 +604,54 @@
         {/if}
 
         <main class="main-container">
-          <div id="main-panel" role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
-            {#if activeTab === "dashboard"}
-              <Dashboard
-                {snapshot}
-                onRefresh={refreshSnapshot}
-                onOpenLogs={openAdvancedLogs}
-                onOpenNetworkSettings={() => openSettingsSection("network")}
-                onOpenSecuritySettings={() => openSettingsSection("database")}
-                onNotifyDone={notifyOperationDone}
-              />
-            {:else if activeTab === "backups"}
-              <Backups
-                {snapshot}
-                onOpenLogs={openAdvancedLogs}
-                onNotifyDone={notifyOperationDone}
-              />
-            {:else if activeTab === "update"}
-              <Update
-                {snapshot}
-                onUpdated={(next) => (snapshot = next)}
-                onOpenLogs={openAdvancedLogs}
-                onNotifyDone={notifyOperationDone}
-              />
-            {:else if activeTab === "app"}
-              <AppUpdate
-                {snapshot}
-                {appVersion}
-                initialUpdate={availableUpdate}
-                onUpdated={(next) => (snapshot = next)}
-                onUpdateInfoChanged={(info) => (availableUpdate = info)}
-              />
-            {:else if activeTab === "advanced"}
-              <Advanced
-                {snapshot}
-                initialSection={advancedSection}
-                onUpdated={(next) => (snapshot = next)}
-                onNotifyDone={notifyOperationDone}
-              />
-            {:else if activeTab === "settings"}
-              <Settings
-                {snapshot}
-                initialSection={settingsSection}
-                onUpdated={(next) => (snapshot = next)}
-                onSwitchWorkspace={handleSwitchWorkspace}
-                onOpenLogs={openAdvancedLogs}
-                onNotifyDone={notifyOperationDone}
-              />
-            {/if}
-          </div>
+          {#if activeTab === "dashboard"}
+            <Dashboard
+              {snapshot}
+              onRefresh={refreshSnapshot}
+              onOpenLogs={() => openAdvancedSection("logs")}
+              onOpenNetworkSettings={() => openSettingsSection("network")}
+              onOpenSecuritySettings={() => openSettingsSection("database")}
+              onNotifyDone={notifyOperationDone}
+            />
+          {:else if activeTab === "backups"}
+            <Backups
+              {snapshot}
+              onOpenLogs={() => openAdvancedSection("logs")}
+              onNotifyDone={notifyOperationDone}
+            />
+          {:else if activeTab === "update"}
+            <Update
+              {snapshot}
+              onUpdated={(next) => (snapshot = next)}
+              onOpenLogs={() => openAdvancedSection("logs")}
+              onNotifyDone={notifyOperationDone}
+            />
+          {:else if activeTab === "app"}
+            <AppUpdate
+              {snapshot}
+              {appVersion}
+              initialUpdate={availableUpdate}
+              onUpdated={(next) => (snapshot = next)}
+              onUpdateInfoChanged={(info) => (availableUpdate = info)}
+            />
+          {:else if activeTab === "advanced"}
+            <Advanced
+              {snapshot}
+              section={advancedSection}
+              onSelectSection={(sec) => openAdvancedSection(sec)}
+              onUpdated={(next) => (snapshot = next)}
+              onNotifyDone={notifyOperationDone}
+            />
+          {:else if activeTab === "settings"}
+            <Settings
+              {snapshot}
+              section={settingsSection}
+              onUpdated={(next) => (snapshot = next)}
+              onSwitchWorkspace={handleSwitchWorkspace}
+              onOpenLogs={() => openAdvancedSection("logs")}
+              onNotifyDone={notifyOperationDone}
+            />
+          {/if}
         </main>
       </div>
     </div>

@@ -21,11 +21,11 @@
   import ErrorCard from "./ErrorCard.svelte";
   import InfoTip from "./InfoTip.svelte";
 
-  export type SettingsSection = "network" | "backups" | "modules" | "database" | "advanced";
+  export type SettingsSection = "network" | "backups" | "modules" | "database";
 
   interface Props {
     snapshot: DashboardSnapshot;
-    initialSection?: SettingsSection;
+    section?: SettingsSection;
     onUpdated: (next: DashboardSnapshot) => void;
     onSwitchWorkspace: () => Promise<void>;
     onOpenLogs: () => void;
@@ -34,14 +34,13 @@
 
   let {
     snapshot,
-    initialSection = "network",
+    section = "network",
     onUpdated,
     onSwitchWorkspace,
     onOpenLogs,
     onNotifyDone,
   }: Props = $props();
 
-  let activeSection = $state<SettingsSection>("network");
   let draft = $state<EnvSettings>(untrack(() => ({ ...snapshot.settings })));
   let modulesCatalog = $state<CustomModuleInfo[]>([]);
   let portCheck = $state<PortCheckResult | null>(null);
@@ -73,10 +72,6 @@
   const isDirty = $derived(JSON.stringify(draft) !== JSON.stringify(snapshot.settings));
   const dbLocked = $derived(snapshot.hasExistingDbVolume);
   const stackRunning = $derived(snapshot.services.some((s) => s.state === "running"));
-
-  $effect(() => {
-    activeSection = initialSection;
-  });
 
   // Sync draft when external snapshot changes and user has no unsaved edits
   let lastSnapshotJson = $state(untrack(() => JSON.stringify(snapshot.settings)));
@@ -187,42 +182,39 @@
     }
   }
 
-  const sectionTabs: { id: SettingsSection; label: string }[] = [
-    { id: "network", label: "Accès et réseau" },
-    { id: "backups", label: "Sauvegardes auto" },
-    { id: "modules", label: "Modules tiers" },
-    { id: "database", label: "Base de données" },
-    { id: "advanced", label: "Avancé" },
-  ];
-
-  function handleSectionKeydown(event: KeyboardEvent, idx: number) {
-    let nextIdx: number | null = null;
-    if (event.key === "ArrowRight") {
-      nextIdx = (idx + 1) % sectionTabs.length;
-    } else if (event.key === "ArrowLeft") {
-      nextIdx = (idx - 1 + sectionTabs.length) % sectionTabs.length;
-    } else if (event.key === "Home") {
-      nextIdx = 0;
-    } else if (event.key === "End") {
-      nextIdx = sectionTabs.length - 1;
+  const sectionMeta = $derived.by(() => {
+    switch (section) {
+      case "network":
+        return {
+          title: "Accès réseau",
+          tip: "Configurez l’accès Wi-Fi pour les tablettes et arbitres, le port web, le comportement à l’ouverture/fermeture et le dossier d’installation.",
+        };
+      case "backups":
+        return {
+          title: "Sauvegarde auto",
+          tip: "Fréquence, emplacement et historique des sauvegardes automatiques de vos compétitions.",
+        };
+      case "modules":
+        return {
+          title: "Modules tiers",
+          tip: "Modules communautaires IanseoModules (passerelle FFTA, feuilles de marque, guide interactif…). Les anciens fichiers sont nettoyés automatiquement lors d’un changement.",
+        };
+      case "database":
+        return {
+          title: "Base de données",
+          tip: "Identifiants et rotation sécurisée des mots de passe MySQL (synchronise automatiquement MySQL, .env et Ianseo).",
+        };
     }
-    if (nextIdx !== null) {
-      event.preventDefault();
-      const target = sectionTabs[nextIdx];
-      activeSection = target.id;
-      error = null;
-      document.getElementById(`settings-tab-${target.id}`)?.focus();
-    }
-  }
+  });
 </script>
 
 <div class="card">
   <div
-    style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;"
+    style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px;"
   >
     <div class="title-row">
-      <h1 style="font-size: 1.35rem;">Réglages</h1>
-      <InfoTip text="Personnalisez l’accès Wi-Fi, les sauvegardes automatiques, les modules complémentaires et les mots de passe sans éditer de fichier manuellement." />
+      <h1 style="font-size: 1.35rem;">{sectionMeta.title}</h1>
+      <InfoTip text={sectionMeta.tip} />
     </div>
 
     {#if isDirty}
@@ -231,26 +223,6 @@
         Non enregistré
       </span>
     {/if}
-  </div>
-
-  <div class="subtabs" role="tablist" aria-label="Catégories de réglages">
-    {#each sectionTabs as tab, idx}
-      <button
-        id={`settings-tab-${tab.id}`}
-        type="button"
-        role="tab"
-        aria-selected={activeSection === tab.id}
-        tabindex={activeSection === tab.id ? 0 : -1}
-        class={["subtab", activeSection === tab.id && "subtab--active"]}
-        onclick={() => {
-          activeSection = tab.id;
-          error = null;
-        }}
-        onkeydown={(e) => handleSectionKeydown(e, idx)}
-      >
-        {tab.label}
-      </button>
-    {/each}
   </div>
 
   {#if error}
@@ -269,7 +241,7 @@
     </div>
   {/if}
 
-  {#if activeSection === "network"}
+  {#if section === "network"}
     <div class="field">
       <div class="title-row">
         <span class="field__label">Accès Wi-Fi et tablettes</span>
@@ -413,7 +385,7 @@
         {/if}
       {/if}
     </div>
-  {:else if activeSection === "backups"}
+  {:else if section === "backups"}
     <div class="field">
       <label class="checkbox-row">
         <input type="checkbox" bind:checked={draft.ianseoBackupEnabled} />
@@ -498,7 +470,7 @@
         </span>
       </label>
     </div>
-  {:else if activeSection === "modules"}
+  {:else if section === "modules"}
     <div class="alert-info" style="margin-bottom: 16px;">
       Les modules communautaires <strong>IanseoModules</strong> ajoutent des fonctions pratiques
       (passerelle FFTA, thème sombre, feuilles de marque, guide interactif…). Lors d’un changement
@@ -563,7 +535,7 @@
         </div>
       {/each}
     </div>
-  {:else if activeSection === "database"}
+  {:else if section === "database"}
     {#if dbLocked}
       <div class="alert-info" style="margin-bottom: 16px;">
         <strong>Protection active :</strong> votre base de données est déjà initialisée. Ces champs
@@ -717,82 +689,6 @@
         </div>
       </section>
     {/if}
-  {:else if activeSection === "advanced"}
-    <div class="alert-info" style="margin-bottom: 16px;">
-      Ces réglages avancés conviennent par défaut à la grande majorité des compétitions. Ne les
-      modifiez que pour un besoin particulier (mode hors-ligne, contrôle d’empreinte ou compte
-      développeur Ianseo).
-    </div>
-
-    <div class="grid-2">
-      <div class="field">
-        <label for="adv-ver">Version initiale d’Ianseo (AAAAMMJJ)</label>
-        <input id="adv-ver" class="input mono" maxlength="8" bind:value={draft.ianseoVersion} />
-        <span class="field__hint">
-          Utilisée uniquement lors d’une première installation (ou réinstallation sur volume vierge).
-        </span>
-      </div>
-
-      <div class="field">
-        <label for="adv-sha">Empreinte SHA-256 de l’archive ZIP (optionnel)</label>
-        <input
-          id="adv-sha"
-          class="input mono"
-          placeholder="64 caractères hexadécimaux"
-          bind:value={draft.ianseoZipSha256}
-        />
-      </div>
-    </div>
-
-    <div class="field">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={draft.ianseoAutoUpdate} />
-        <span>Vérifier et appliquer les mises à jour d’Ianseo au démarrage (décocher en mode hors-ligne)</span>
-      </label>
-    </div>
-
-    <div class="field">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={draft.ianseoUpdateForce} />
-        <span>Forcer la mise à jour même si la version semble identique</span>
-      </label>
-    </div>
-
-    <div class="grid-2">
-      <div class="field">
-        <label for="adv-dbhost">Hôte MySQL interne</label>
-        <input id="adv-dbhost" class="input mono" disabled={dbLocked} bind:value={draft.dbHost} />
-      </div>
-
-      <div class="field">
-        <label for="adv-url">URL interne de mise à jour Ianseo</label>
-        <input id="adv-url" class="input mono" bind:value={draft.ianseoUrl} />
-      </div>
-    </div>
-
-    <div class="field">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={draft.mysqlSslSkip} />
-        <span>Désactiver SSL pour la connexion MySQL interne entre conteneurs (recommandé)</span>
-      </label>
-    </div>
-
-    <div class="grid-2">
-      <div class="field">
-        <label for="adv-upd-user">Identifiant mise à jour développeur (optionnel)</label>
-        <input id="adv-upd-user" class="input" bind:value={draft.ianseoUpdateUser} />
-      </div>
-
-      <div class="field">
-        <label for="adv-upd-pass">Mot de passe mise à jour développeur (optionnel)</label>
-        <input
-          id="adv-upd-pass"
-          type="password"
-          class="input"
-          bind:value={draft.ianseoUpdatePass}
-        />
-      </div>
-    </div>
   {/if}
 
   <div class="wizard-footer">

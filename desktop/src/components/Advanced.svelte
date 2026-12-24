@@ -10,12 +10,14 @@
     reinstallIanseoVersion,
     restoreSqlDump,
     rollbackServerStack,
+    saveEnvSettings,
   } from "../lib/api";
   import {
     normalizeAppError,
     type AppError,
     type BackupOverview,
     type DashboardSnapshot,
+    type EnvSettings,
     type StackBackupEntry,
   } from "../lib/types";
   import ErrorCard from "./ErrorCard.svelte";
@@ -24,26 +26,38 @@
   import Logs from "./Logs.svelte";
   import Reset from "./Reset.svelte";
 
-  export type AdvancedSection = "server" | "sql" | "logs" | "reset";
+  export type AdvancedSection = "server" | "sql" | "logs" | "system" | "reset";
 
   interface Props {
     snapshot: DashboardSnapshot;
-    initialSection?: AdvancedSection;
+    section?: AdvancedSection;
+    onSelectSection: (sec: AdvancedSection) => void;
     onUpdated: (next: DashboardSnapshot) => void;
     onNotifyDone: (msg: string) => void;
   }
 
-  let { snapshot, initialSection = "server", onUpdated, onNotifyDone }: Props = $props();
+  let {
+    snapshot,
+    section = "server",
+    onSelectSection,
+    onUpdated,
+    onNotifyDone,
+  }: Props = $props();
 
-  let section = $state<AdvancedSection>("server");
+  // Version & serveur
   let targetVersion = $state(untrack(() => snapshot.settings.ianseoVersion));
   let freezeTargetVersion = $state(true);
   let confirmVersionInstall = $state(false);
   let stackBackups = $state<StackBackupEntry[]>([]);
   let pendingRollback = $state<string | null>(null);
 
+  // Base SQL
   let backupOverview = $state<BackupOverview | null>(null);
   let pendingSqlRestorePath = $state<string | null>(null);
+
+  // Paramètres système (ex-Réglages -> Avancé)
+  let sysDraft = $state<EnvSettings>(untrack(() => ({ ...snapshot.settings })));
+  let lastSnapshotJson = $state(untrack(() => JSON.stringify(snapshot.settings)));
 
   let busy = $state(false);
   let error = $state<AppError | null>(null);
@@ -53,16 +67,48 @@
   const dbRunning = $derived(
     snapshot.services.some((s) => s.service === "db" && s.state === "running"),
   );
-
-  const tabs: { id: AdvancedSection; label: string; danger?: boolean }[] = [
-    { id: "server", label: "Version & serveur" },
-    { id: "sql", label: "Base SQL" },
-    { id: "logs", label: "Journaux" },
-    { id: "reset", label: "Réinitialisation", danger: true },
-  ];
+  const stackRunning = $derived(snapshot.services.some((s) => s.state === "running"));
+  const dbLocked = $derived(snapshot.hasExistingDbVolume);
+  const sysDirty = $derived(JSON.stringify(sysDraft) !== JSON.stringify(snapshot.settings));
 
   $effect(() => {
-    section = initialSection;
+    const incoming = JSON.stringify(snapshot.settings);
+    if (incoming !== lastSnapshotJson) {
+      if (!sysDirty) {
+        sysDraft = { ...snapshot.settings };
+      }
+      lastSnapshotJson = incoming;
+    }
+  });
+
+  const sectionMeta = $derived.by(() => {
+    switch (section) {
+      case "server":
+        return {
+          title: "Version & serveur",
+          tip: "Installer une version précise d’Ianseo, reconstruire l’environnement serveur ou revenir à une ancienne configuration (.app-backup/).",
+        };
+      case "sql":
+        return {
+          title: "Base SQL",
+          tip: "Exporter ou restaurer l’intégralité de la base MySQL (toutes les compétitions, réglages globaux et modules). Une copie pre-restore-*.sql est obligatoire avant restauration.",
+        };
+      case "logs":
+        return {
+          title: "Journaux",
+          tip: "Flux en direct du serveur Ianseo et de la base de données. Les mots de passe sont automatiquement masqués.",
+        };
+      case "system":
+        return {
+          title: "Paramètres système",
+          tip: "Paramètres techniques du fichier .env (empreinte SHA-256, hôte MySQL, URL interne et compte développeur Ianseo). Les valeurs par défaut conviennent à la quasi-totalité des usages.",
+        };
+      case "reset":
+        return {
+          title: "Réinitialisation",
+          tip: "Recrée un serveur neuf après sauvegarde préalable obligatoire et double confirmation.",
+        };
+    }
   });
 
   async function refreshMeta() {
@@ -86,18 +132,6 @@
     if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
     if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
     return `${bytes} o`;
-  }
-
-  function handleTabKeydown(event: KeyboardEvent, idx: number) {
-    let nextIdx: number | null = null;
-    if (event.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
-    else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
-    if (nextIdx !== null) {
-      event.preventDefault();
-      section = tabs[nextIdx].id;
-      error = null;
-      document.getElementById(`adv-tab-${tabs[nextIdx].id}`)?.focus();
-    }
   }
 
   async function runServerOp(action: () => Promise<DashboardSnapshot>, doneMsg: string) {
@@ -158,48 +192,56 @@
       busy = false;
     }
   }
+
+  async function saveSystemParams(applyNow: boolean) {
+    busy = true;
+    error = null;
+    try {
+      const next = await saveEnvSettings(sysDraft, applyNow);
+      sysDraft = { ...next.settings };
+      lastSnapshotJson = JSON.stringify(next.settings);
+      onUpdated(next);
+      onNotifyDone(
+        applyNow && stackRunning
+          ? "Paramètres système enregistrés et appliqués."
+          : "Paramètres système enregistrés.",
+      );
+    } catch (e) {
+      error = normalizeAppError(e);
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 <div class="card">
-  <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap;">
+  <div
+    style="display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap;"
+  >
     <div class="title-row">
-      <h1 style="font-size: 1.35rem;">Outils avancés</h1>
-      <InfoTip text="Fonctions techniques réservées au dépannage : version précise d’Ianseo, reconstruction du serveur Docker, sauvegarde SQL, journaux système et réinitialisation." />
+      <h1 style="font-size: 1.35rem; color: {section === 'reset' ? 'var(--danger-ink)' : 'var(--text)'};">
+        {sectionMeta.title}
+      </h1>
+      <InfoTip text={sectionMeta.tip} />
     </div>
-  </div>
 
-  <div class="subtabs" role="tablist" aria-label="Sections avancées">
-    {#each tabs as tab, idx}
-      <button
-        id={`adv-tab-${tab.id}`}
-        type="button"
-        role="tab"
-        aria-selected={section === tab.id}
-        tabindex={section === tab.id ? 0 : -1}
-        class={[
-          "subtab",
-          section === tab.id && (tab.danger ? "subtab--danger-active" : "subtab--active"),
-        ]}
-        onclick={() => {
-          section = tab.id;
-          error = null;
-        }}
-        onkeydown={(e) => handleTabKeydown(e, idx)}
-      >
-        {tab.label}
-      </button>
-    {/each}
+    {#if section === "system" && sysDirty}
+      <span class="badge badge--busy">
+        <span class="badge__dot"></span>
+        Non enregistré
+      </span>
+    {/if}
   </div>
 
   {#if error}
     <div style="margin-bottom: 14px;">
-      <ErrorCard {error} busy={isBusy} onOpenLogs={() => (section = "logs")} />
+      <ErrorCard {error} busy={isBusy} onOpenLogs={() => onSelectSection("logs")} />
     </div>
   {/if}
 
   {#if section === "server"}
     <!-- Version précise d'Ianseo : barre compacte 1 ligne -->
-    <div class="subcard" style="margin-bottom: 14px;">
+    <div class="subcard" style="margin-bottom: 12px;">
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
         <div class="title-row">
           <strong style="font-size: 0.94rem;">Version précise d’Ianseo</strong>
@@ -265,7 +307,7 @@
     </div>
 
     <!-- Environnement serveur (Docker / PHP / Apache) -->
-    <div class="subcard" style="margin-bottom: 14px;">
+    <div class="subcard" style="margin-bottom: 12px;">
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
         <div class="title-row">
           <strong style="font-size: 0.94rem;">Environnement serveur (Docker / PHP / Apache)</strong>
@@ -368,13 +410,8 @@
       {/if}
     </div>
   {:else if section === "sql"}
-    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px;">
-      <div class="title-row">
-        <strong style="font-size: 0.98rem;">Sauvegarde complète MySQL (.sql)</strong>
-        <InfoTip
-          text="Enregistre l’intégralité de la base MySQL (toutes les compétitions, réglages globaux et modules). Une copie de sécurité pre-restore-*.sql est obligatoire avant toute restauration."
-        />
-      </div>
+    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;">
+      <span class="field__hint">Sauvegarde et restauration complète MySQL (.sql)</span>
 
       <div class="actions-row">
         <button
@@ -447,6 +484,101 @@
     {/if}
   {:else if section === "logs"}
     <Logs {snapshot} embedded={true} />
+  {:else if section === "system"}
+    <div class="grid-2">
+      <div class="field">
+        <label for="sys-ver">Version initiale d’Ianseo (AAAAMMJJ)</label>
+        <input id="sys-ver" class="input mono" maxlength="8" bind:value={sysDraft.ianseoVersion} />
+      </div>
+
+      <div class="field">
+        <label for="sys-sha">Empreinte SHA-256 de l’archive ZIP</label>
+        <input
+          id="sys-sha"
+          class="input mono"
+          placeholder="64 caractères hexadécimaux (optionnel)"
+          bind:value={sysDraft.ianseoZipSha256}
+        />
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="field">
+        <label for="sys-dbhost">Hôte MySQL interne</label>
+        <input id="sys-dbhost" class="input mono" disabled={dbLocked} bind:value={sysDraft.dbHost} />
+      </div>
+
+      <div class="field">
+        <label for="sys-url">URL interne de mise à jour Ianseo</label>
+        <input id="sys-url" class="input mono" bind:value={sysDraft.ianseoUrl} />
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="field">
+        <label for="sys-upd-user">Identifiant développeur (optionnel)</label>
+        <input id="sys-upd-user" class="input" bind:value={sysDraft.ianseoUpdateUser} />
+      </div>
+
+      <div class="field">
+        <label for="sys-upd-pass">Mot de passe développeur (optionnel)</label>
+        <input id="sys-upd-pass" type="password" class="input" bind:value={sysDraft.ianseoUpdatePass} />
+      </div>
+    </div>
+
+    <div class="field" style="margin-bottom: 8px;">
+      <label class="checkbox-row">
+        <input type="checkbox" bind:checked={sysDraft.ianseoAutoUpdate} />
+        <span>Vérifier les mises à jour Ianseo au démarrage</span>
+      </label>
+    </div>
+
+    <div class="field" style="margin-bottom: 8px;">
+      <label class="checkbox-row">
+        <input type="checkbox" bind:checked={sysDraft.ianseoUpdateForce} />
+        <span>Forcer la mise à jour même si la version semble identique</span>
+      </label>
+    </div>
+
+    <div class="field" style="margin-bottom: 0;">
+      <label class="checkbox-row">
+        <input type="checkbox" bind:checked={sysDraft.mysqlSslSkip} />
+        <span>Désactiver SSL pour la connexion MySQL interne entre conteneurs</span>
+      </label>
+    </div>
+
+    <div class="wizard-footer">
+      <button
+        type="button"
+        class="btn btn-secondary btn--sm"
+        disabled={!sysDirty || isBusy}
+        onclick={() => {
+          sysDraft = { ...snapshot.settings };
+          error = null;
+        }}
+      >
+        Annuler
+      </button>
+
+      <div class="actions-row">
+        <button
+          type="button"
+          class="btn btn-secondary btn--sm"
+          disabled={!sysDirty || isBusy}
+          onclick={() => saveSystemParams(false)}
+        >
+          Enregistrer
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary btn--sm"
+          disabled={!sysDirty || isBusy}
+          onclick={() => saveSystemParams(true)}
+        >
+          {stackRunning ? "Enregistrer et appliquer" : "Enregistrer"}
+        </button>
+      </div>
+    </div>
   {:else if section === "reset"}
     <Reset
       {snapshot}
@@ -455,7 +587,7 @@
         onUpdated(next);
         onNotifyDone("Réinitialisation terminée.");
       }}
-      onOpenLogs={() => (section = "logs")}
+      onOpenLogs={() => onSelectSection("logs")}
     />
   {/if}
 </div>
