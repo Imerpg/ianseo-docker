@@ -78,7 +78,7 @@ IANSEO_BACKUP_INTERVAL="${IANSEO_BACKUP_INTERVAL:-300}"
 IANSEO_BACKUP_PICTURES="${IANSEO_BACKUP_PICTURES:-1}"
 IANSEO_BACKUP_KEEP="${IANSEO_BACKUP_KEEP:-10}"
 IANSEO_AUTO_IMPORT="${IANSEO_AUTO_IMPORT:-1}"
-IANSEO_IMPORT_OVERWRITE="${IANSEO_IMPORT_OVERWRITE:-1}"
+IANSEO_IMPORT_OVERWRITE="${IANSEO_IMPORT_OVERWRITE:-0}"
 
 if ! [[ "$IANSEO_BACKUP_INTERVAL" =~ ^[0-9]+$ ]]; then
     notify "WARN" "validation" "IANSEO_BACKUP_INTERVAL='${IANSEO_BACKUP_INTERVAL}' is not a valid integer — defaulting to 300"
@@ -94,6 +94,7 @@ fi
 
 NEEDS_PERMISSIONS=0
 STARTUP_SYNC_DONE=0
+STARTUP_IMPORT_OK=0
 API_RESP=""
 APACHE_PID=""
 BACKUP_LOOP_PID=""
@@ -151,7 +152,11 @@ shutdown_apache()
 
     if [ "$STARTUP_SYNC_DONE" -eq 1 ] && [ "$IANSEO_BACKUP_ENABLED" = "1" ] && [ -x "$BACKUP_CMD" ] && [ -f "$CONFIG_FILE" ]; then
         notify "INFO" "shutdown" "running final competition backup before stop..."
-        if ! IANSEO_BACKUP_LOCK_WAIT=15 timeout 20 "$BACKUP_CMD" export --quiet-unchanged --reason=shutdown; then
+        local shutdown_export_args=(--quiet-unchanged --reason=shutdown)
+        if [ "$STARTUP_IMPORT_OK" -ne 1 ]; then
+            shutdown_export_args+=(--no-archive)
+        fi
+        if ! IANSEO_BACKUP_LOCK_WAIT=15 timeout 20 "$BACKUP_CMD" export "${shutdown_export_args[@]}"; then
             notify "WARN" "shutdown" "final competition backup did not complete"
         fi
     fi
@@ -629,18 +634,23 @@ backup_before_update()
 import_competitions()
 {
     if [ "$IANSEO_AUTO_IMPORT" != "1" ]; then
-        notify "INFO" "import_competitions" "IANSEO_AUTO_IMPORT=${IANSEO_AUTO_IMPORT}, skipping automatic import"
+        notify "INFO" "import_competitions" "IANSEO_AUTO_IMPORT=${IANSEO_AUTO_IMPORT}, skipping automatic import (archiving disabled for this run)"
+        STARTUP_IMPORT_OK=0
         return 0
     fi
 
     if [ ! -x "$BACKUP_CMD" ]; then
         notify "WARN" "import_competitions" "${BACKUP_CMD} not found — skipping automatic import"
+        STARTUP_IMPORT_OK=0
         return 0
     fi
 
     notify "INFO" "import_competitions" "checking /backups/competitions for missing or updated competitions..."
-    if ! "$BACKUP_CMD" import; then
-        notify "WARN" "import_competitions" "one or more competition backups failed to import — container continues anyway"
+    if "$BACKUP_CMD" import; then
+        STARTUP_IMPORT_OK=1
+    else
+        STARTUP_IMPORT_OK=0
+        notify "WARN" "import_competitions" "one or more competition backups failed to import — archiving disabled to protect backup files"
     fi
 }
 
@@ -651,7 +661,12 @@ import_competitions()
 backup_loop()
 {
     local sleep_pid=""
-    # shellcheck disable=SC2329
+    local export_args=(--quiet-unchanged)
+    if [ "$STARTUP_IMPORT_OK" -ne 1 ]; then
+        export_args+=(--no-archive)
+    fi
+
+    # shellcheck disable=SC2317,SC2329
     _stop_backup_loop()
     {
         if [ -n "$sleep_pid" ]; then
@@ -671,7 +686,7 @@ backup_loop()
             exit 0
         fi
 
-        if ! "$BACKUP_CMD" export --quiet-unchanged; then
+        if ! "$BACKUP_CMD" export "${export_args[@]}"; then
             notify "WARN" "backup_loop" "periodic competition backup failed"
         fi
     done
@@ -731,8 +746,9 @@ import_competitions
 STARTUP_SYNC_DONE=1
 
 # Ensure any pre-existing DB competitions are backed up immediately on startup
+# Always pass --no-archive here so a skipped/failed import or empty DB never moves backups into archived/
 if [ "$IANSEO_BACKUP_ENABLED" = "1" ] && [ -x "$BACKUP_CMD" ]; then
-    if ! "$BACKUP_CMD" export --quiet-unchanged; then
+    if ! "$BACKUP_CMD" export --no-archive --quiet-unchanged; then
         notify "WARN" "main (backup)" "initial competition backup failed — container continues anyway"
     fi
 fi

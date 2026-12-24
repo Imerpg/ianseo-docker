@@ -7,7 +7,7 @@
  *
  * Usage:
  *   php ianseo_backup.php export [--force] [--quiet-unchanged] [--no-archive] [--reason=LABEL]
- *   php ianseo_backup.php import [--force] [--quiet-unchanged]
+ *   php ianseo_backup.php import [--force] [--quiet-unchanged] [--file=NAME.ianseo]
  *   php ianseo_backup.php status
  */
 
@@ -27,6 +27,7 @@ $flags = [
     'quiet-unchanged' => false,
     'no-archive' => false,
     'reason' => '',
+    'file' => '',
 ];
 
 for ($i = 2; $i < $argc; $i++) {
@@ -39,6 +40,8 @@ for ($i = 2; $i < $argc; $i++) {
         $flags['no-archive'] = true;
     } elseif (str_starts_with($arg, '--reason=')) {
         $flags['reason'] = preg_replace('/[^A-Za-z0-9_-]/', '', substr($arg, 9)) ?? '';
+    } elseif (str_starts_with($arg, '--file=')) {
+        $flags['file'] = basename(substr($arg, 7));
     } else {
         fwrite(STDERR, gmdate('Y-m-d\TH:i:s\Z') . " [ERROR] ianseo_backup: unknown option: {$arg}\n");
         exit(2);
@@ -46,7 +49,7 @@ for ($i = 2; $i < $argc; $i++) {
 }
 
 if (!in_array($command, ['export', 'import', 'status'], true)) {
-    fwrite(STDERR, "Usage: ianseo-backup <export|import|status> [--force] [--quiet-unchanged] [--no-archive] [--reason=LABEL]\n");
+    fwrite(STDERR, "Usage: ianseo-backup <export|import|status> [--force] [--quiet-unchanged] [--no-archive] [--reason=LABEL] [--file=NAME.ianseo]\n");
     exit(2);
 }
 
@@ -54,7 +57,7 @@ $installDir   = rtrim(getenv('IANSEO_INSTALL_DIR') ?: '/var/www/html/ianseo', '/
 $backupRoot   = rtrim(getenv('IANSEO_BACKUP_ROOT') ?: '/backups', '/');
 $withPictures = (getenv('IANSEO_BACKUP_PICTURES') !== '0');
 $keepHistory  = max(0, (int) (getenv('IANSEO_BACKUP_KEEP') !== false ? getenv('IANSEO_BACKUP_KEEP') : 10));
-$allowOverwrite = (getenv('IANSEO_IMPORT_OVERWRITE') !== '0');
+$allowOverwrite = (getenv('IANSEO_IMPORT_OVERWRITE') === '1');
 $memoryLimit  = getenv('IANSEO_BACKUP_MEMORY_LIMIT') ?: '512M';
 
 // Configure PHP runtime before bootstrapping Ianseo (which calls session_start())
@@ -475,6 +478,15 @@ if ($command === 'export') {
             $tracked = $state['competitions'][$trackedCode];
             $trackedFile = $compDir . '/' . (string) ($tracked['file'] ?? canonical_filename($trackedCode));
             if (is_file($trackedFile)) {
+                // Never archive a file that was externally modified on disk since last sync
+                $diskSha = hash_file('sha256', $trackedFile);
+                if ($diskSha !== false && ($tracked['file_sha256'] ?? '') !== '' && $diskSha !== $tracked['file_sha256']) {
+                    log_msg(
+                        'WARN',
+                        "preserving externally modified backup '{$trackedCode}' (not archiving despite absence in DB)"
+                    );
+                    continue;
+                }
                 $safeBase = safe_code_base($trackedCode);
                 $archiveName = $safeBase . '_deleted_' . gmdate('Ymd-His') . '.ianseo';
                 $archivePath = $archivedDir . '/' . $archiveName;
@@ -513,8 +525,28 @@ if ($command === 'import') {
     $dbComps = fetch_db_competitions();
     $currentDbVersion = trim((string) GetParameter('DBUpdate'));
 
-    $files = glob($compDir . '/*.ianseo') ?: [];
-    sort($files, SORT_STRING);
+    if ($flags['file'] !== '') {
+        $targetName = $flags['file'];
+        if (
+            $targetName === '.'
+            || $targetName === '..'
+            || str_contains($targetName, '/')
+            || str_contains($targetName, '\\')
+            || !str_ends_with(strtolower($targetName), '.ianseo')
+        ) {
+            log_msg('ERROR', "invalid --file target '{$targetName}'");
+            exit(2);
+        }
+        $targetPath = $compDir . '/' . $targetName;
+        if (!is_file($targetPath)) {
+            log_msg('ERROR', "requested archive not found: {$targetPath}");
+            exit(1);
+        }
+        $files = [$targetPath];
+    } else {
+        $files = glob($compDir . '/*.ianseo') ?: [];
+        sort($files, SORT_STRING);
+    }
 
     if (count($files) === 0) {
         if (!$flags['quiet-unchanged']) {
@@ -588,7 +620,17 @@ if ($command === 'import') {
                 continue;
             }
 
-            // Exists in DB, file changed (or untracked), and overwrite explicitly disabled
+            // Never silently overwrite an existing DB competition when sync state is missing/corrupted
+            if ($existsInDb && !$flags['force'] && !is_array($prev)) {
+                log_msg(
+                    'WARN',
+                    "competition '{$toCode}' already exists in DB with no sync state (.sync_state.json missing or corrupted) — preserving DB version; use --force to overwrite from '{$fileName}'"
+                );
+                $skipped++;
+                continue;
+            }
+
+            // Exists in DB, file changed, and overwrite explicitly disabled
             if ($existsInDb && !$allowOverwrite && !$flags['force']) {
                 log_msg('WARN', "competition '{$toCode}' already exists in DB and IANSEO_IMPORT_OVERWRITE=0 — skipping modified '{$fileName}'");
                 $skipped++;
@@ -605,8 +647,10 @@ if ($command === 'import') {
                 continue;
             }
 
-            // Safety net: snapshot existing DB competition to history/ before replacing it
+            // Mandatory safety net: snapshot existing DB competition to history/ before replacing it.
+            // Abort overwrite if the pre-import snapshot cannot be safely persisted.
             if ($existsInDb) {
+                $snapshotOk = false;
                 $existingGara = export_tournament($dbComps[$toCode]['id'], $withPictures);
                 if (is_array($existingGara) && !empty($existingGara['Tournament'])) {
                     $snapCompressed = gzcompress(serialize($existingGara), 9);
@@ -615,12 +659,21 @@ if ($command === 'import') {
                         $snapName = $safeBase . '_' . gmdate('Ymd-His') . '_pre-import.ianseo';
                         $snapPath = $historyDir . '/' . $snapName;
                         if (atomic_write($snapPath, $snapCompressed)) {
+                            $snapshotOk = true;
                             log_msg('INFO', "saved pre-import snapshot of existing '{$toCode}' -> history/{$snapName}");
                             if ($keepHistory > 0) {
                                 prune_history($historyDir, $safeBase, $keepHistory);
                             }
                         }
                     }
+                }
+                if (!$snapshotOk) {
+                    log_msg(
+                        'ERROR',
+                        "pre-import safety snapshot failed for existing competition '{$toCode}' — aborting overwrite from '{$fileName}' to prevent data loss"
+                    );
+                    $errors++;
+                    continue;
                 }
             }
 
