@@ -1,6 +1,6 @@
 [package]
 name = "ianseo-docker-desktop"
-version = "0.1.1"
+version = "0.2.0"
 description = "Application de bureau visuelle pour déployer et gérer Ianseo via Docker Compose"
 authors = ["Imerpg"]
 license = "GPL-3.0"
