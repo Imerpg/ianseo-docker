@@ -33,6 +33,7 @@
   import Settings, { type SettingsSection } from "./components/Settings.svelte";
   import Update from "./components/Update.svelte";
   import Wizard from "./components/Wizard.svelte";
+  import { dismissToast, getToasts } from "./lib/toasts.svelte";
 
   type ActiveTab = "dashboard" | "backups" | "update" | "app" | "advanced" | "settings";
   type ThemeChoice = "system" | "light" | "dark";
@@ -82,6 +83,7 @@
   let globalDetailLines = $state<string[]>([]);
   let globalDoneMessage = $state<string | null>(null);
   let toastAutoHideTimer: number | null = null;
+  let securityWarningDismissed = $state(false);
 
   // Single-button theme cycler with popup label
   let theme = $state<ThemeChoice>("system");
@@ -537,94 +539,6 @@
       </aside>
 
       <div class="content-pane">
-        {#if closingMessage || (dockerClosedAndLaunchable && !dockerPromptDismissed) || updateProgress?.stage === "downloading" || (availableUpdate?.status === "ready" && availableUpdate.availableVersion && !updateDismissed)}
-          <div class="banners-stack">
-            {#if closingMessage}
-              <div class="alert-info" role="status">
-                <strong>{closingMessage}</strong>
-              </div>
-            {/if}
-
-            {#if dockerClosedAndLaunchable && !dockerPromptDismissed && !closingMessage}
-              <div class="alert-warning" role="status">
-                {#if autoStartingDocker}
-                  <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                    <span class="badge badge--busy"><span class="badge__dot"></span>Démarrage…</span>
-                    <span>Ouverture du moteur en cours, patientez un instant.</span>
-                  </div>
-                {:else}
-                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
-                    <div>
-                      <strong>Le moteur de démarrage n’est pas ouvert</strong>
-                      <label class="checkbox-row" style="margin-top: 6px; font-size: 0.84rem;">
-                        <input type="checkbox" bind:checked={rememberDockerConsent} />
-                        <span>L’ouvrir automatiquement au lancement</span>
-                      </label>
-                      {#if dockerStartError}
-                        <p style="color: var(--danger-ink); margin-top: 4px; font-weight: 600;">
-                          {dockerStartError}
-                        </p>
-                      {/if}
-                    </div>
-                    <div class="actions-row">
-                      <button
-                        type="button"
-                        class="btn btn-primary btn--sm"
-                        onclick={() => startDockerAndPoll(rememberDockerConsent)}
-                      >
-                        Ouvrir maintenant
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-secondary btn--sm"
-                        onclick={() => (dockerPromptDismissed = true)}
-                      >
-                        Plus tard
-                      </button>
-                    </div>
-                  </div>
-                {/if}
-              </div>
-            {/if}
-
-            {#if updateProgress?.stage === "downloading"}
-              <div class="alert-info" role="status">
-                Téléchargement de l’application v{updateProgress.version} ({updateProgress.percent} %) — Ianseo reste actif.
-              </div>
-            {/if}
-
-            {#if availableUpdate?.status === "ready" && availableUpdate.availableVersion && !updateDismissed}
-              <div
-                class="alert-info"
-                style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;"
-                role="status"
-              >
-                <span>
-                  <strong>Mise à jour v{availableUpdate.availableVersion} prête</strong> — vos compétitions restent actives.
-                </span>
-                <div class="actions-row">
-                  <button
-                    type="button"
-                    class="btn btn-primary btn--sm"
-                    disabled={applyingUpdate || snapshot.activeOperation !== null}
-                    onclick={applyReadyUpdateNow}
-                  >
-                    {applyingUpdate ? "Installation…" : "Redémarrer"}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-secondary btn--sm"
-                    disabled={applyingUpdate}
-                    onclick={() => (updateDismissed = true)}
-                  >
-                    Plus tard
-                  </button>
-                </div>
-              </div>
-            {/if}
-          </div>
-        {/if}
-
         <main class="main-container">
           {#if activeTab === "dashboard"}
             <Dashboard
@@ -679,16 +593,206 @@
       </div>
     </div>
 
-    <OperationToast
-      activeOperation={snapshot.activeOperation}
-      progress={globalProgress}
-      detailLines={globalDetailLines}
-      doneMessage={globalDoneMessage}
-      onDismiss={() => {
-        globalDoneMessage = null;
-        globalProgress = null;
-      }}
-    />
+    <div class="toast-stack" aria-label="Notifications">
+      {#if closingMessage}
+        <aside class="toast toast--info" role="status" aria-live="polite">
+          <div class="toast__row">
+            <div class="toast__content">
+              <span class="toast__dot"></span>
+              <div class="toast__text">
+                <span class="toast__title">{closingMessage}</span>
+              </div>
+            </div>
+          </div>
+        </aside>
+      {/if}
+
+      {#if dockerClosedAndLaunchable && !dockerPromptDismissed && !closingMessage}
+        <aside class="toast toast--warning" role="status" aria-live="polite">
+          <div class="toast__row">
+            <div class="toast__content">
+              <span class="toast__dot"></span>
+              <div class="toast__text">
+                {#if autoStartingDocker}
+                  <span class="toast__title">Ouverture du moteur Docker…</span>
+                  <span class="toast__msg">Patientez un instant.</span>
+                {:else}
+                  <span class="toast__title">Le moteur Docker n’est pas ouvert</span>
+                  <label class="checkbox-row" style="margin-top: 5px; font-size: 0.8rem;">
+                    <input type="checkbox" bind:checked={rememberDockerConsent} />
+                    <span>L’ouvrir automatiquement au lancement</span>
+                  </label>
+                  {#if dockerStartError}
+                    <div style="color: var(--danger-ink); margin-top: 4px; font-weight: 600;">
+                      {dockerStartError}
+                    </div>
+                  {/if}
+                {/if}
+              </div>
+            </div>
+            {#if !autoStartingDocker}
+              <button
+                type="button"
+                class="icon-btn icon-btn--xs"
+                aria-label="Fermer la notification"
+                title="Plus tard"
+                onclick={() => (dockerPromptDismissed = true)}
+              >
+                <Icon name="x" size={14} />
+              </button>
+            {/if}
+          </div>
+          {#if !autoStartingDocker}
+            <div class="toast__actions">
+              <button
+                type="button"
+                class="btn btn-primary btn--sm"
+                onclick={() => startDockerAndPoll(rememberDockerConsent)}
+              >
+                Ouvrir maintenant
+              </button>
+            </div>
+          {/if}
+        </aside>
+      {/if}
+
+      {#if snapshot.securityWarnings.highRisk && !securityWarningDismissed}
+        <aside class="toast toast--warning" role="alert">
+          <div class="toast__row">
+            <div class="toast__content">
+              <span class="toast__dot"></span>
+              <div class="toast__text">
+                <span class="toast__title">Mots de passe par défaut sur le réseau</span>
+                <span class="toast__msg">Personnalisez-les avant une compétition sur Wi-Fi partagé.</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="icon-btn icon-btn--xs"
+              aria-label="Fermer l’alerte sécurité"
+              title="Masquer"
+              onclick={() => (securityWarningDismissed = true)}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+          <div class="toast__actions">
+            <button
+              type="button"
+              class="btn btn-secondary btn--sm"
+              onclick={() => {
+                securityWarningDismissed = true;
+                openSettingsSection("database");
+              }}
+            >
+              Sécuriser maintenant
+            </button>
+          </div>
+        </aside>
+      {/if}
+
+      {#if updateProgress?.stage === "downloading"}
+        <aside class="toast toast--info" role="status" aria-live="polite">
+          <div class="toast__row">
+            <div class="toast__content">
+              <span class="toast__dot"></span>
+              <div class="toast__text">
+                <span class="toast__title">Mise à jour v{updateProgress.version} ({updateProgress.percent} %)</span>
+                <span class="toast__msg">Téléchargement en arrière-plan — Ianseo reste actif.</span>
+              </div>
+            </div>
+          </div>
+        </aside>
+      {/if}
+
+      {#if availableUpdate?.status === "ready" && availableUpdate.availableVersion && !updateDismissed}
+        <aside class="toast toast--info" role="status" aria-live="polite">
+          <div class="toast__row">
+            <div class="toast__content">
+              <span class="toast__dot"></span>
+              <div class="toast__text">
+                <span class="toast__title">Mise à jour v{availableUpdate.availableVersion} prête</span>
+                <span class="toast__msg">Vos compétitions restent actives.</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="icon-btn icon-btn--xs"
+              aria-label="Fermer la notification de mise à jour"
+              title="Plus tard"
+              disabled={applyingUpdate}
+              onclick={() => (updateDismissed = true)}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+          <div class="toast__actions">
+            <button
+              type="button"
+              class="btn btn-primary btn--sm"
+              disabled={applyingUpdate || snapshot.activeOperation !== null}
+              onclick={applyReadyUpdateNow}
+            >
+              {applyingUpdate ? "Installation…" : "Redémarrer"}
+            </button>
+          </div>
+        </aside>
+      {/if}
+
+      {#each getToasts() as toast (toast.id)}
+        <aside
+          class={["toast", `toast--${toast.tone}`]}
+          role={toast.tone === "warning" ? "alert" : "status"}
+          aria-live="polite"
+        >
+          <div class="toast__row">
+            <div class="toast__content">
+              <span class="toast__dot"></span>
+              <div class="toast__text">
+                {#if toast.title}
+                  <span class="toast__title">{toast.title}</span>
+                {/if}
+                <span class={toast.title ? "toast__msg" : "toast__title"}>{toast.message}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="icon-btn icon-btn--xs"
+              aria-label="Fermer la notification"
+              title="Fermer"
+              onclick={() => dismissToast(toast.id)}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+          {#if toast.actionLabel && toast.onAction}
+            <div class="toast__actions">
+              <button
+                type="button"
+                class="btn btn-secondary btn--sm"
+                onclick={() => {
+                  toast.onAction?.();
+                  dismissToast(toast.id);
+                }}
+              >
+                {toast.actionLabel}
+              </button>
+            </div>
+          {/if}
+        </aside>
+      {/each}
+
+      <OperationToast
+        activeOperation={snapshot.activeOperation}
+        progress={globalProgress}
+        detailLines={globalDetailLines}
+        doneMessage={globalDoneMessage}
+        onDismiss={() => {
+          globalDoneMessage = null;
+          globalProgress = null;
+        }}
+      />
+    </div>
   {:else}
     <header class="topbar">
       <div class="topbar__brand">

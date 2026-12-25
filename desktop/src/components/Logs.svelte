@@ -17,6 +17,7 @@
     type LogLevel,
   } from "../lib/types";
   import ErrorCard from "./ErrorCard.svelte";
+  import { pushToast } from "../lib/toasts.svelte";
 
   interface Props {
     snapshot: DashboardSnapshot;
@@ -32,7 +33,6 @@
   let paused = $state(false);
   let streaming = $state(false);
   let error = $state<AppError | null>(null);
-  let infoMessage = $state<string | null>(null);
   let copied = $state(false);
   let exporting = $state(false);
 
@@ -78,7 +78,6 @@
 
   async function connectStream() {
     error = null;
-    infoMessage = null;
     try {
       entries = [];
       await startLogStream();
@@ -115,7 +114,6 @@
   async function handleClear() {
     await clearBufferedLogs();
     entries = [];
-    infoMessage = null;
   }
 
   function formatEntryLine(entry: LogEntry): string {
@@ -139,7 +137,6 @@
 
   async function handleExportReport() {
     error = null;
-    infoMessage = null;
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
     const targetPath = await pickSaveDiagnosticPath(`diagnostic-ianseo-${stamp}.txt`);
     if (!targetPath) return;
@@ -152,7 +149,11 @@
         levelFilter,
         searchQuery.trim() || null,
       );
-      infoMessage = `Rapport d’aide enregistré dans ${savedPath} (tous les mots de passe ont été masqués).`;
+      pushToast({
+        tone: "success",
+        title: "Rapport d’aide enregistré",
+        message: `${savedPath} (mots de passe masqués).`,
+      });
     } catch (e) {
       error = normalizeAppError(e);
     } finally {
@@ -217,19 +218,6 @@
   {#if error}
     <div style="margin-bottom: 14px;">
       <ErrorCard {error} onRetry={connectStream} />
-    </div>
-  {/if}
-
-  {#if infoMessage}
-    <div class="alert-success" style="margin-bottom: 14px;" role="status">
-      {infoMessage}
-    </div>
-  {/if}
-
-  {#if snapshot.lifecycle === "stopped"}
-    <div class="alert-info" style="margin-bottom: 14px;">
-      Le serveur Ianseo est actuellement arrêté. Les derniers journaux disponibles (s’il y en a)
-      s’affichent ci-dessous ; démarrez Ianseo depuis le tableau de bord pour voir le flux en direct.
     </div>
   {/if}
 
@@ -356,7 +344,9 @@
     {#if visibleEntries.length === 0}
       <div class="log-empty">
         {#if entries.length === 0}
-          En attente de journaux…
+          {snapshot.lifecycle === "stopped"
+            ? "Serveur arrêté — démarrez Ianseo depuis l’Accueil pour voir le flux en direct."
+            : "En attente de journaux…"}
         {:else}
           Aucune ligne ne correspond à vos filtres actuels.
         {/if}

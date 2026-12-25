@@ -22,13 +22,14 @@
   import ErrorCard from "./ErrorCard.svelte";
   import Icon from "./Icon.svelte";
   import InfoTip from "./InfoTip.svelte";
+  import { pushToast } from "../lib/toasts.svelte";
 
   interface Props {
     snapshot: DashboardSnapshot;
     onRefresh: () => Promise<void>;
     onOpenLogs: () => void;
     onOpenNetworkSettings: () => void;
-    onOpenSecuritySettings: () => void;
+    onOpenSecuritySettings?: () => void;
     onNotifyDone: (msg: string) => void;
   }
 
@@ -37,13 +38,11 @@
     onRefresh,
     onOpenLogs,
     onOpenNetworkSettings,
-    onOpenSecuritySettings,
     onNotifyDone,
   }: Props = $props();
 
   let localBusy = $state(false);
   let actionError = $state<AppError | null>(null);
-  let dockerNote = $state<string | null>(null);
   let selectedLanIndex = $state(0);
   let copiedUrl = $state(false);
   let qrSvg = $state("");
@@ -163,10 +162,9 @@
   async function handleAutoInstallDocker(approved: boolean) {
     localBusy = true;
     actionError = null;
-    dockerNote = null;
     try {
       const outcome = await installDockerAutomatically(approved);
-      dockerNote = outcome.message;
+      pushToast({ tone: "info", message: outcome.message, persistent: true });
       await onRefresh();
     } catch (e) {
       actionError = normalizeAppError(e);
@@ -179,10 +177,9 @@
   async function handleFixLinuxPermissions(approved: boolean) {
     localBusy = true;
     actionError = null;
-    dockerNote = null;
     try {
       const outcome = await fixDockerLinuxPermissions(approved);
-      dockerNote = outcome.message;
+      pushToast({ tone: "info", message: outcome.message, persistent: true });
       await onRefresh();
     } catch (e) {
       actionError = normalizeAppError(e);
@@ -213,21 +210,6 @@
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
-
-{#if snapshot.securityWarnings.highRisk}
-  <div class="alert-warning" style="margin-bottom: 14px;" role="alert">
-    <strong>Mots de passe par défaut actifs sur le réseau.</strong>
-    <button type="button" class="btn-link" onclick={onOpenSecuritySettings}>
-      Sécuriser maintenant
-    </button>
-  </div>
-{/if}
-
-{#if dockerNote}
-  <div class="alert-info" style="margin-bottom: 14px;" role="status">
-    {dockerNote}
-  </div>
-{/if}
 
 {#if displayedError}
   <div style="margin-bottom: 14px;">

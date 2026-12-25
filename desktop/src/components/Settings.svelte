@@ -237,7 +237,7 @@
       case "database":
         return {
           title: "Base de données",
-          tip: "Identifiants et rotation sécurisée des mots de passe MySQL (synchronise automatiquement MySQL, .env et Ianseo).",
+          tip: "Identifiants et rotation sécurisée des mots de passe MySQL (synchronise automatiquement MySQL, .env et Ianseo). Une fois la base initialisée, les champs sont verrouillés en lecture seule pour éviter toute erreur Access denied : utilisez le bouton de rotation sécurisée.",
         };
     }
   });
@@ -328,11 +328,12 @@
             Port {portCheck.port} disponible.
           </span>
         {:else}
-          <div class="alert-warning" style="margin-top: 6px;">
-            Le port {portCheck.port} est occupé.
+          <span class="field__hint" style="color: var(--warning-ink); font-weight: 600;">
+            Port {portCheck.port} occupé.
             <button
               type="button"
               class="btn-link"
+              style="padding: 0 4px; font-size: inherit;"
               onclick={() => {
                 draft.webPort = portCheck!.suggestedPort;
                 verifyPort();
@@ -340,7 +341,7 @@
             >
               Utiliser {portCheck.suggestedPort}
             </button>
-          </div>
+          </span>
         {/if}
       {/if}
     </div>
@@ -590,15 +591,6 @@
       {/each}
     </div>
   {:else if section === "database"}
-    {#if dbLocked}
-      <div class="alert-info" style="margin-bottom: 16px;">
-        <strong>Protection active :</strong> votre base de données est déjà initialisée. Ces champs
-        sont verrouillés en lecture seule pour éviter toute perte d’accès à Ianseo (<span
-          class="mono">Access denied</span
-        >). Pour modifier vos mots de passe sans risque, utilisez le bouton sécurisé ci-dessous.
-      </div>
-    {/if}
-
     <div class="grid-2">
       <div class="field">
         <label for="db-name">Nom de la base de données</label>

@@ -436,9 +436,9 @@
     </div>
 
     {#if !dbRunning}
-      <div class="alert-warning" style="margin-bottom: 12px;">
+      <p class="field__hint" style="margin-bottom: 10px; color: var(--warning-ink);">
         Démarrez Ianseo pour exporter ou restaurer un dump SQL.
-      </div>
+      </p>
     {/if}
 
     {#if pendingSqlRestorePath}

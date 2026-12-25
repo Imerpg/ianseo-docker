@@ -5,10 +5,10 @@
     type AppError,
     type DashboardSnapshot,
     type ResetMode,
-    type ResetOutcome,
   } from "../lib/types";
   import ErrorCard from "./ErrorCard.svelte";
   import InfoTip from "./InfoTip.svelte";
+  import { pushToast } from "../lib/toasts.svelte";
 
   interface Props {
     snapshot: DashboardSnapshot;
@@ -26,7 +26,6 @@
 
   let busy = $state(false);
   let error = $state<AppError | null>(null);
-  let outcome = $state<ResetOutcome | null>(null);
 
   function normalizeConfirm(raw: string): string {
     return raw
@@ -44,13 +43,20 @@
     if (!canConfirm) return;
     busy = true;
     error = null;
-    outcome = null;
     try {
       const res = await resetStack(mode, backupBefore, confirmWord.trim());
-      outcome = res;
       acknowledged = false;
       confirmWord = "";
       onResetComplete(res.snapshot);
+      const archivedDir = res.archivedCompetitionsDir;
+      pushToast({
+        tone: "success",
+        title: "Réinitialisation terminée",
+        message: res.safetyBackupNote ?? "Le serveur neuf est prêt.",
+        actionLabel: archivedDir ? "Ouvrir les archives" : undefined,
+        onAction: archivedDir ? () => openLocalFolder(archivedDir) : undefined,
+        persistent: Boolean(archivedDir),
+      });
     } catch (e) {
       error = normalizeAppError(e);
     } finally {
@@ -60,24 +66,6 @@
 </script>
 
 <div class={embedded ? "" : "card"}>
-  {#if outcome}
-    <div class="alert-success" style="margin-bottom: 12px;" role="status">
-      <strong>Réinitialisation terminée.</strong>
-      {#if outcome.safetyBackupNote}
-        <span> {outcome.safetyBackupNote}.</span>
-      {/if}
-      {#if outcome.archivedCompetitionsDir}
-        <button
-          type="button"
-          class="btn-link"
-          onclick={() => openLocalFolder(outcome!.archivedCompetitionsDir!)}
-        >
-          Ouvrir les archives
-        </button>
-      {/if}
-    </div>
-  {/if}
-
   {#if error}
     <div style="margin-bottom: 12px;">
       <ErrorCard {error} busy={isBusy} onOpenLogs={onOpenLogs} />
