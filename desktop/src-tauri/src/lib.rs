@@ -68,27 +68,32 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let app_handle = window.app_handle().clone();
                 let state = app_handle.state::<AppRuntimeState>();
+                if state.is_closing.load(Ordering::SeqCst) {
+                    return;
+                }
+
                 let prefs_snapshot = state.preferences.try_read().ok().map(|p| p.clone());
-                let should_stop = prefs_snapshot
+                let should_auto_stop = prefs_snapshot
                     .as_ref()
                     .map(|p| p.stop_docker_on_exit)
                     .unwrap_or(false);
-                if should_stop && !state.is_closing.swap(true, Ordering::SeqCst) {
+                let custom_path = prefs_snapshot
+                    .as_ref()
+                    .and_then(|p| p.custom_docker_path.clone());
+                let ws_path = prefs_snapshot
+                    .as_ref()
+                    .and_then(|p| p.workspace_path.as_deref())
+                    .map(PathBuf::from);
+
+                if should_auto_stop && !state.is_closing.swap(true, Ordering::SeqCst) {
                     api.prevent_close();
                     let _ = app_handle.emit(
                         "app-closing",
-                        "Arrêt sécurisé d'Ianseo et de Docker en cours…",
+                        "Sauvegarde finale et arrêt sécurisé d'Ianseo en cours…",
                     );
-                    let custom_path = prefs_snapshot
-                        .as_ref()
-                        .and_then(|p| p.custom_docker_path.clone());
-                    let ws_path = prefs_snapshot
-                        .as_ref()
-                        .and_then(|p| p.workspace_path.as_deref())
-                        .map(PathBuf::from);
                     tauri::async_runtime::spawn(async move {
                         let _ = tokio::time::timeout(
-                            std::time::Duration::from_secs(15),
+                            std::time::Duration::from_secs(45),
                             crate::docker::shutdown_managed_docker_on_exit(
                                 custom_path.as_deref(),
                                 ws_path.as_deref(),
@@ -96,6 +101,29 @@ pub fn run() {
                         )
                         .await;
                         app_handle.exit(0);
+                    });
+                } else if let Some(ws) = ws_path {
+                    // Check asynchronously whether Ianseo is currently running so we can ask
+                    // the user cleanly instead of silently stopping or surprising them.
+                    api.prevent_close();
+                    tauri::async_runtime::spawn(async move {
+                        let running = if let Some(bin) =
+                            crate::docker::locate_docker_binary(custom_path.as_deref())
+                        {
+                            crate::docker::get_compose_services(&bin, &ws)
+                                .await
+                                .map(|svcs| svcs.iter().any(|s| s.state == "running"))
+                                .unwrap_or(false)
+                        } else {
+                            false
+                        };
+                        if running {
+                            let _ = app_handle.emit("app-close-requested", true);
+                        } else {
+                            let st = app_handle.state::<AppRuntimeState>();
+                            st.is_closing.store(true, Ordering::SeqCst);
+                            app_handle.exit(0);
+                        }
                     });
                 }
             }
@@ -107,6 +135,7 @@ pub fn run() {
             commands::launch_docker,
             commands::launch_docker_with_consent,
             commands::set_docker_lifecycle_prefs,
+            commands::close_app_now,
             commands::install_docker_automatically,
             commands::fix_docker_linux_permissions,
             commands::check_port_availability,
@@ -137,6 +166,7 @@ pub fn run() {
             commands::run_competition_export,
             commands::import_competition_file,
             commands::restore_competition_snapshot,
+            commands::purge_archived_backups,
             commands::export_sql_dump,
             commands::restore_sql_dump,
             commands::reset_stack,
@@ -171,6 +201,10 @@ mod tests {
         assert!(
             !cfg.endpoints.is_empty(),
             "plugins.updater.endpoints should configure the GitHub Releases manifest URL"
+        );
+        assert!(
+            !cfg.pubkey.trim().is_empty(),
+            "plugins.updater.pubkey must be embedded in tauri.conf.json so signed updates work in all builds"
         );
     }
 

@@ -160,6 +160,29 @@ fn scan_directory_files(dir: &Path, category: &str, ext: &str) -> Vec<LocalBacku
     files
 }
 
+fn scan_archived_files(archived_dir: &Path) -> Vec<LocalBackupFile> {
+    let mut files = scan_directory_files(archived_dir, "archived", "ianseo");
+    let Ok(entries) = fs::read_dir(archived_dir) else {
+        return files;
+    };
+    for entry in entries.flatten() {
+        let sub = entry.path();
+        if !sub.is_dir() {
+            continue;
+        }
+        let sub_name = entry.file_name().to_string_lossy().to_string();
+        if !sub_name.starts_with("reset_") && !sub_name.starts_with("pre-sql-restore_") {
+            continue;
+        }
+        for mut nested in scan_directory_files(&sub, "archived", "ianseo") {
+            nested.file_name = format!("{sub_name}/{}", nested.file_name);
+            files.push(nested);
+        }
+    }
+    files.sort_by(|a, b| b.modified_at.cmp(&a.modified_at).then(a.file_name.cmp(&b.file_name)));
+    files
+}
+
 /// Inspect the host backup directory (`competitions/`, `history/`, `archived/`, and `.sql` files).
 pub fn scan_local_backups(
     workspace_dir: &Path,
@@ -170,7 +193,7 @@ pub fn scan_local_backups(
     let root = resolve_backup_dir(workspace_dir);
     let competitions = scan_directory_files(&root.join("competitions"), "competitions", "ianseo");
     let history = scan_directory_files(&root.join("history"), "history", "ianseo");
-    let archived = scan_directory_files(&root.join("archived"), "archived", "ianseo");
+    let archived = scan_archived_files(&root.join("archived"));
     let sql_backups = scan_directory_files(&root, "sql", "sql");
 
     BackupOverview {
@@ -195,6 +218,26 @@ fn validate_safe_file_name(name: &str) -> Result<(), String> {
         return Err("Nom de fichier invalide.".to_string());
     }
     Ok(())
+}
+
+fn validate_restore_relative_path(category: &str, rel_name: &str) -> Result<(PathBuf, String), String> {
+    if category == "archived" && rel_name.contains('/') {
+        let parts: Vec<&str> = rel_name.split('/').collect();
+        if parts.len() != 2 {
+            return Err("Chemin d'archive invalide.".to_string());
+        }
+        let sub = parts[0];
+        let base = parts[1];
+        if (!sub.starts_with("reset_") && !sub.starts_with("pre-sql-restore_"))
+            || validate_safe_file_name(sub).is_err()
+            || validate_safe_file_name(base).is_err()
+        {
+            return Err("Chemin d'archive invalide.".to_string());
+        }
+        return Ok((PathBuf::from(sub).join(base), base.to_string()));
+    }
+    validate_safe_file_name(rel_name)?;
+    Ok((PathBuf::from(rel_name), rel_name.to_string()))
 }
 
 /// Verify that a file looks like a valid `.ianseo` archive (PHP `gzcompress()` uses zlib header).
@@ -280,7 +323,7 @@ pub fn restored_competition_filename(snapshot_name: &str) -> String {
     format!("{base}.ianseo")
 }
 
-/// Restore a file from `history/` or `archived/` into `competitions/`.
+/// Restore a file from `history/` or `archived/` (including `archived/reset_*/*`) into `competitions/`.
 pub fn restore_local_backup_file(
     workspace_dir: &Path,
     category: &str,
@@ -289,26 +332,28 @@ pub fn restore_local_backup_file(
     if category != "history" && category != "archived" {
         return Err("Catégorie de sauvegarde non reconnue (history ou archived attendu).".to_string());
     }
-    validate_safe_file_name(file_name)?;
+    let (rel_path, base_name) = validate_restore_relative_path(category, file_name)?;
 
     let root = resolve_backup_dir(workspace_dir);
-    let src = root.join(category).join(file_name);
+    let src = root.join(category).join(rel_path);
     validate_ianseo_archive(&src)?;
 
     let comp_dir = root.join("competitions");
     fs::create_dir_all(&comp_dir)
         .map_err(|e| format!("Impossible de préparer backups/competitions : {e}"))?;
 
-    let target_name = restored_competition_filename(file_name);
+    let target_name = restored_competition_filename(&base_name);
     let dst = comp_dir.join(target_name);
     fs::copy(&src, &dst)
         .map_err(|e| format!("Impossible de restaurer la sauvegarde {file_name} : {e}"))?;
     Ok(dst)
 }
 
-/// Move active competition backups and `.sync_state.json` into `backups/archived/reset_<ts>/`
-/// so a full reset yields a clean empty Ianseo without irreversibly destroying user data.
-pub fn archive_active_competitions_for_reset(workspace_dir: &Path) -> Result<Option<PathBuf>, String> {
+/// Move active competition backups and `.sync_state.json` into `backups/archived/<prefix>_<ts>/`.
+pub fn archive_active_competitions_with_prefix(
+    workspace_dir: &Path,
+    prefix: &str,
+) -> Result<Option<PathBuf>, String> {
     let root = resolve_backup_dir(workspace_dir);
     let comp_dir = root.join("competitions");
     let state_file = root.join(".sync_state.json");
@@ -336,9 +381,9 @@ pub fn archive_active_competitions_for_reset(workspace_dir: &Path) -> Result<Opt
 
     let archive_dir = root
         .join("archived")
-        .join(format!("reset_{}", Utc::now().format("%Y%m%d-%H%M%S")));
+        .join(format!("{prefix}_{}", Utc::now().format("%Y%m%d-%H%M%S")));
     fs::create_dir_all(&archive_dir)
-        .map_err(|e| format!("Impossible de créer le dossier d'archive de réinitialisation : {e}"))?;
+        .map_err(|e| format!("Impossible de créer le dossier d'archive : {e}"))?;
 
     for file in comp_files {
         if let Some(name) = file.file_name() {
@@ -357,6 +402,51 @@ pub fn archive_active_competitions_for_reset(workspace_dir: &Path) -> Result<Opt
     }
 
     Ok(Some(archive_dir))
+}
+
+/// Move active competition backups and `.sync_state.json` into `backups/archived/reset_<ts>/`
+/// so a full reset yields a clean empty Ianseo without irreversibly destroying user data.
+pub fn archive_active_competitions_for_reset(workspace_dir: &Path) -> Result<Option<PathBuf>, String> {
+    archive_active_competitions_with_prefix(workspace_dir, "reset")
+}
+
+/// RGPD end-of-season cleanup: remove archived deleted/reset competitions and old auto-created
+/// `pre-reset-*.sql` / `pre-restore-*.sql` dumps without touching active `competitions/`.
+pub fn purge_archived_and_safety_dumps(workspace_dir: &Path) -> Result<usize, String> {
+    let root = resolve_backup_dir(workspace_dir);
+    let mut removed = 0usize;
+
+    let archived_dir = root.join("archived");
+    if let Ok(entries) = fs::read_dir(&archived_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if fs::remove_file(&p).is_ok() {
+                    removed += 1;
+                }
+            } else if p.is_dir() && fs::remove_dir_all(&p).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if (name.starts_with("pre-reset-") || name.starts_with("pre-restore-"))
+                && name.ends_with(".sql")
+                && fs::remove_file(&p).is_ok()
+            {
+                removed += 1;
+            }
+        }
+    }
+
+    Ok(removed)
 }
 
 /// Basic validation before piping a `.sql` file into `mysql`.

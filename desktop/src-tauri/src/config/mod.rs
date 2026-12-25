@@ -37,80 +37,110 @@ pub fn custom_modules_catalog() -> Vec<CustomModuleInfo> {
         (
             "AUTH",
             "Authentification & inscriptions",
-            "Multi-comptes et inscriptions en ligne",
-            "https://github.com/Steph-Krs/IanseoModules/blob/main/AUTH/README_AUTH.md",
+            "Multi-comptes, inscriptions en ligne et gestion sur place",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/AUTH/README_AUTH_FR.md",
         ),
         (
             "AUTO_SEND",
             "Envoi automatique",
-            "Envoi automatique des résultats",
+            "Envoi automatique des résultats et gestion planifiée ISK-NG",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/AUTO_SEND/README_AUTO_SEND_FR.md",
+        ),
+        (
+            "CONTROLE_TXT",
+            "Contrôle du TXT (FFTA)",
+            "Vérification du fichier de résultats FFTA avant dépôt",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/CONTROLE_TXT/README_CONTROLE_TXT_FR.md",
         ),
         (
             "EXPORT_LISTE",
             "Export liste participants",
-            "Export CSV des participants",
+            "Export CSV des participants enrichi (agrément et club)",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/EXPORT_LISTE/README_EXPORT_LISTE.md",
+        ),
+        (
+            "GFX",
+            "Habillage vidéo",
+            "Régie et habillage live à l’écran des finales filmées (OBS, vMix, CasparCG)",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/GFX/README_GFX_FR.md",
         ),
         (
             "GUIDE",
             "Guide interactif",
-            "Aide et guide pas-à-pas intégré dans Ianseo",
-            "https://github.com/Steph-Krs/IanseoModules/blob/main/GUIDE/README_GUIDE.md",
+            "Aide et guide pas-à-pas intégré sur toutes les pages d’Ianseo",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/GUIDE/README_GUIDE_FR.md",
+        ),
+        (
+            "LITE_MONITOR",
+            "Moniteur ISK Lite",
+            "Écrans Résultats et Contrôle du terrain pour les compétitions ISK Lite",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/LITE_MONITOR/README_LITE_MONITOR_FR.md",
+        ),
+        (
+            "OCR",
+            "Lecture feuilles de marque (OCR)",
+            "Reconnaissance par caméra des feuilles de marque imprimées",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/OCR/README_OCR_FR.md",
         ),
         (
             "POULES",
             "Poules & commentateur",
-            "Gestion des poules et vue commentateur",
-            "https://github.com/Steph-Krs/IanseoModules/blob/main/POULES/README_POULES.md",
+            "Enjeux live, classements temps réel et vue commentateur Round Robin",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/POULES/README_POULES_FR.md",
         ),
         (
             "PRONO",
             "Pronostics en direct",
-            "Animation de pronostics en direct pendant la compétition",
+            "Animation de pronostics à points volée par volée pendant la compétition",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/PRONO/README_PRONO.md",
         ),
         (
             "REPARTITION_EPREUVES",
             "Répartition des épreuves",
-            "Outil de répartition des épreuves",
+            "Attribution des cibles en masse pour les grandes compétitions",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/REPARTITION_EPREUVES/README_REPARTITION_EPREUVES.md",
         ),
         (
             "SCORECARD_SPLITTER",
             "Découpage feuilles de marque",
-            "Feuilles de marque regroupées par club ou par archer",
+            "Feuilles de marque regroupées en PDF par club ou par archer",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/SCORECARD_SPLITTER/README_SCORECARD_SPLITTER_FR.md",
         ),
         (
             "SELEC",
             "Sélection Équipe de France",
-            "Gestion des sélections Équipe de France",
+            "Calcul des classements d’une épreuve de sélection nationale",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/SELEC/README_SELEC.md",
         ),
         (
             "SYNCHRO_FFTA",
             "Passerelle FFTA",
-            "Synchronisation avec l'extranet FFTA",
+            "Synchronisation et dépôt de résultats avec l’extranet FFTA",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/SYNCHRO_FFTA/README_SYNCHRO_FFTA.md",
         ),
         (
             "THEME",
             "Thème & mode sombre",
-            "Personnalisation des couleurs et mode sombre",
+            "Mode sombre et palettes de couleurs pour l’interface Ianseo",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/THEME/README_THEME_FR.md",
         ),
         (
             "TIRAGE",
             "Tirage au sort en direct",
-            "Affichage et gestion du tirage au sort en direct",
+            "Écran public animé, régie et vue commentateurs pour tirage au sort",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/TIRAGE/README_TIRAGE_FR.md",
         ),
         (
             "TNM",
             "Trophée National des Mixtes",
-            "Spécificités du Trophée National des Mixtes",
+            "Spécificités et gestion du Trophée National des Mixtes",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/TNM/README_TNM.md",
+        ),
+        (
+            "TRAINING",
+            "Entraînement",
+            "Création rapide d’entraînements, duels simulés et suivi des archers",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/TRAINING/README_TRAINING_FR.md",
         ),
     ];
 
@@ -180,14 +210,14 @@ impl Default for EnvSettings {
             ianseo_version: "20250210".to_string(),
             ianseo_zip_sha256: String::new(),
             web_port: 80,
-            web_bind_address: "0.0.0.0".to_string(),
+            web_bind_address: "127.0.0.1".to_string(),
             mysql_database: "ianseo".to_string(),
             mysql_user: "ianseo".to_string(),
             mysql_password: "ianseo".to_string(),
             mysql_root_password: "ianseo_root".to_string(),
             db_host: default_db_host(),
             mysql_ssl_skip: true,
-            ianseo_auto_update: true,
+            ianseo_auto_update: false,
             ianseo_url: default_ianseo_url(),
             ianseo_update_user: String::new(),
             ianseo_update_pass: String::new(),
@@ -200,7 +230,7 @@ impl Default for EnvSettings {
             ianseo_backup_pictures: true,
             ianseo_backup_keep: 10,
             ianseo_auto_import: true,
-            ianseo_import_overwrite: true,
+            ianseo_import_overwrite: false,
         }
     }
 }
@@ -274,14 +304,13 @@ impl EnvSettings {
         if self.ianseo_modules_lang != "fr" && self.ianseo_modules_lang != "en" {
             return Err("La langue des modules complémentaires doit être « fr » ou « en ».".to_string());
         }
-        if self.ianseo_modules.trim().is_empty()
-            || !self
-                .ianseo_modules
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
+        let modules_valid = !self.ianseo_modules.trim().is_empty()
+            && self.ianseo_modules.split(',').all(|part| {
+                !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+        if !modules_valid {
             return Err(
-                "La sélection de modules complémentaires est invalide (utilisez none, all ou un identifiant de module)."
+                "La sélection de modules complémentaires est invalide (utilisez none, all ou des identifiants séparés par des virgules)."
                     .to_string(),
             );
         }
@@ -732,6 +761,23 @@ fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
             .map_err(|e| format!("Erreur d'écriture dans {} : {e}", path.display()))?;
         file.sync_all()
             .map_err(|e| format!("Erreur de synchronisation disque : {e}"))?;
+        drop(file);
+
+        // Restrict NTFS ACLs to the current Windows user (best-effort; never leaks passwords).
+        #[cfg(target_os = "windows")]
+        if let Ok(username) = std::env::var("USERNAME") {
+            let trimmed = username.trim();
+            if !trimmed.is_empty() && !trimmed.contains(['/', '\\', '"', ';', '&', '|']) {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let grant_arg = format!("{trimmed}:(R,W)");
+                let _ = std::process::Command::new("icacls")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .arg(path)
+                    .args(["/inheritance:r", "/grant:r", &grant_arg])
+                    .output();
+            }
+        }
         Ok(())
     }
 }
@@ -820,6 +866,11 @@ MYSQL_PASSWORD=oldpass
     #[test]
     fn security_warnings_flag_default_passwords_on_lan() {
         let mut s = EnvSettings::default();
+        // Safe default binds localhost only
+        assert!(!s.security_warnings().exposed_on_lan);
+        assert!(!s.security_warnings().high_risk);
+
+        s.web_bind_address = "0.0.0.0".to_string();
         let w = s.security_warnings();
         assert!(w.uses_default_mysql_password);
         assert!(w.uses_default_root_password);
@@ -888,6 +939,15 @@ MYSQL_PASSWORD=oldpass
         s.ianseo_update_pass = "DevUpdateSecret99".to_string();
         s.ianseo_backup_pictures = false;
         s.mysql_ssl_skip = false;
+        s.ianseo_modules = "GUIDE,THEME,POULES".to_string();
+        assert!(s.validate().is_ok());
+
+        s.ianseo_modules = "GUIDE,,POULES".to_string();
+        assert!(s.validate().is_err());
+
+        s.ianseo_modules = "GUIDE;rm -rf /".to_string();
+        assert!(s.validate().is_err());
+
         s.ianseo_modules = "GUIDE".to_string();
         assert!(s.validate().is_ok());
 
@@ -898,7 +958,12 @@ MYSQL_PASSWORD=oldpass
         assert!(summary.contains("IANSEO_BACKUP_PICTURES=0"));
 
         let catalog = custom_modules_catalog();
-        assert_eq!(catalog.len(), 13);
+        assert_eq!(catalog.len(), 18);
         assert!(catalog.iter().any(|m| m.id == "SYNCHRO_FFTA"));
+        assert!(catalog.iter().any(|m| m.id == "GFX"));
+        assert!(catalog.iter().any(|m| m.id == "TRAINING"));
+        assert!(catalog.iter().any(|m| m.id == "CONTROLE_TXT"));
+        assert!(catalog.iter().any(|m| m.id == "LITE_MONITOR"));
+        assert!(catalog.iter().any(|m| m.id == "OCR"));
     }
 }

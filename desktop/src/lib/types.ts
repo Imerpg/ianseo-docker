@@ -178,6 +178,7 @@ export interface DashboardSnapshot {
   hasExistingDbVolume: boolean;
   localUrl: string;
   lanAddresses: LanAddress[];
+  backupDir: string;
   lastError: AppError | null;
   autoUpdateApp: boolean;
   autoStartDockerConsent: boolean;

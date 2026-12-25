@@ -4,12 +4,15 @@
   import {
     applyDownloadedAppUpdate,
     checkAppUpdate,
+    closeAppNow,
     downloadAppUpdate,
     getAppVersion,
     getDashboardSnapshot,
     launchDockerWithConsent,
+    onAppCloseRequested,
     onAppClosing,
     onAppUpdateProgress,
+    onStackProgress,
     resetWorkspaceSelection,
   } from "./lib/api";
   import {
@@ -18,33 +21,79 @@
     type AppUpdateInfo,
     type AppUpdateProgressEvent,
     type DashboardSnapshot,
+    type ProgressEvent,
   } from "./lib/types";
+  import Advanced, { type AdvancedSection } from "./components/Advanced.svelte";
+  import AppUpdate from "./components/AppUpdate.svelte";
   import Backups from "./components/Backups.svelte";
   import Dashboard from "./components/Dashboard.svelte";
   import ErrorCard from "./components/ErrorCard.svelte";
-  import Logs from "./components/Logs.svelte";
-  import Reset from "./components/Reset.svelte";
+  import Icon, { type IconName } from "./components/Icon.svelte";
+  import OperationToast from "./components/OperationToast.svelte";
   import Settings, { type SettingsSection } from "./components/Settings.svelte";
   import Update from "./components/Update.svelte";
   import Wizard from "./components/Wizard.svelte";
+  import { dismissToast, getToasts } from "./lib/toasts.svelte";
 
-  type ActiveTab = "dashboard" | "update" | "backups" | "logs" | "settings" | "reset";
+  type ActiveTab = "dashboard" | "backups" | "update" | "app" | "advanced" | "settings";
+  type ThemeChoice = "system" | "light" | "dark";
+
+  const THEME_STORAGE_KEY = "ianseo-docker-theme";
+
+  const primaryNav: { id: "dashboard" | "backups" | "update"; label: string; icon: IconName }[] = [
+    { id: "dashboard", label: "Accueil", icon: "home" },
+    { id: "backups", label: "Sauvegardes", icon: "archive" },
+    { id: "update", label: "Mise à jour", icon: "update" },
+  ];
+
+  const settingsSubNav: { id: SettingsSection; label: string }[] = [
+    { id: "network", label: "Accès réseau" },
+    { id: "backups", label: "Sauvegarde auto" },
+    { id: "modules", label: "Modules tiers" },
+    { id: "database", label: "Base de données" },
+  ];
+
+  const advancedSubNav: { id: AdvancedSection; label: string; danger?: boolean }[] = [
+    { id: "server", label: "Version & serveur" },
+    { id: "sql", label: "Base SQL" },
+    { id: "logs", label: "Journaux" },
+    { id: "system", label: "Paramètres système" },
+    { id: "reset", label: "Réinitialisation", danger: true },
+  ];
 
   let snapshot = $state<DashboardSnapshot | null>(null);
   let loading = $state(true);
   let initError = $state<AppError | null>(null);
   let activeTab = $state<ActiveTab>("dashboard");
   let settingsSection = $state<SettingsSection>("network");
+  let advancedSection = $state<AdvancedSection>("server");
+  let settingsMenuOpen = $state(false);
+  let advancedMenuOpen = $state(false);
   let appVersion = $state("");
+
+  // Desktop app update state & footer popup
   let availableUpdate = $state<AppUpdateInfo | null>(null);
   let updateProgress = $state<AppUpdateProgressEvent | null>(null);
   let updateDismissed = $state(false);
   let applyingUpdate = $state(false);
-  let autoInstallSeconds = $state<number | null>(null);
-  let countdownTimer: number | null = null;
+  let appInfoPopupVisible = $state(false);
 
-  // Docker auto-start with consent & novice exit closing state
+  // Global bottom-right progress & live console popup
+  let globalProgress = $state<ProgressEvent | null>(null);
+  let globalDetailLines = $state<string[]>([]);
+  let globalDoneMessage = $state<string | null>(null);
+  let toastAutoHideTimer: number | null = null;
+  let securityWarningDismissed = $state(false);
+
+  // Single-button theme cycler with popup label
+  let theme = $state<ThemeChoice>("system");
+  let themePopupVisible = $state(false);
+  let themePopupTimer: number | null = null;
+
+  // Docker start consent & safe exit modal
   let closingMessage = $state<string | null>(null);
+  let showCloseModal = $state(false);
+  let closingBusy = $state(false);
   let dockerPromptDismissed = $state(false);
   let rememberDockerConsent = $state(false);
   let autoStartingDocker = $state(false);
@@ -64,22 +113,92 @@
     ),
   );
 
-  function cancelAutoInstallCountdown() {
-    if (countdownTimer !== null) {
-      window.clearInterval(countdownTimer);
-      countdownTimer = null;
+  const hasAppUpdateBadge = $derived(
+    availableUpdate?.status === "ready" || availableUpdate?.status === "available",
+  );
+
+  const themeMeta = $derived.by((): { icon: IconName; label: string } => {
+    if (theme === "light") return { icon: "sun", label: "Thème : Clair" };
+    if (theme === "dark") return { icon: "moon", label: "Thème : Sombre" };
+    return { icon: "monitor", label: "Thème : Automatique" };
+  });
+
+  function applyTheme(choice: ThemeChoice) {
+    theme = choice;
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, choice);
+    } catch {
+      // Ignore storage errors
     }
-    autoInstallSeconds = null;
+    const root = document.documentElement;
+    if (choice === "system") {
+      root.removeAttribute("data-theme");
+    } else {
+      root.setAttribute("data-theme", choice);
+    }
   }
 
-  function dismissUpdateBanner() {
-    cancelAutoInstallCountdown();
-    updateDismissed = true;
+  function cycleTheme() {
+    const order: ThemeChoice[] = ["system", "light", "dark"];
+    const next = order[(order.indexOf(theme) + 1) % order.length];
+    applyTheme(next);
+    themePopupVisible = true;
+    if (themePopupTimer !== null) window.clearTimeout(themePopupTimer);
+    themePopupTimer = window.setTimeout(() => {
+      themePopupVisible = false;
+      themePopupTimer = null;
+    }, 1800);
+  }
+
+  let refreshInFlight = false;
+
+  function notifyOperationDone(message: string) {
+    globalDoneMessage = message;
+    globalProgress = null;
+    refreshSnapshot();
+    if (toastAutoHideTimer !== null) window.clearTimeout(toastAutoHideTimer);
+    toastAutoHideTimer = window.setTimeout(() => {
+      if (snapshot?.activeOperation === null) {
+        globalDoneMessage = null;
+      }
+      toastAutoHideTimer = null;
+    }, 5000);
+  }
+
+  function openSettingsSection(section: SettingsSection) {
+    settingsSection = section;
+    settingsMenuOpen = true;
+    activeTab = "settings";
+  }
+
+  function openAdvancedSection(section: AdvancedSection) {
+    advancedSection = section;
+    advancedMenuOpen = true;
+    activeTab = "advanced";
+  }
+
+  function toggleSettingsMenu() {
+    settingsMenuOpen = !settingsMenuOpen;
+    if (settingsMenuOpen && activeTab !== "settings") {
+      activeTab = "settings";
+    }
+  }
+
+  function toggleAdvancedMenu() {
+    advancedMenuOpen = !advancedMenuOpen;
+    if (advancedMenuOpen && activeTab !== "advanced") {
+      activeTab = "advanced";
+    }
+  }
+
+  function handleGlobalKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && showCloseModal && !closingBusy) {
+      showCloseModal = false;
+    }
   }
 
   async function applyReadyUpdateNow() {
     if (applyingUpdate) return;
-    cancelAutoInstallCountdown();
     applyingUpdate = true;
     try {
       await applyDownloadedAppUpdate();
@@ -89,26 +208,15 @@
     }
   }
 
-  function startAutoInstallCountdown() {
-    cancelAutoInstallCountdown();
-    if (updateDismissed || snapshot?.activeOperation !== null) return;
-    autoInstallSeconds = 8;
-    countdownTimer = window.setInterval(() => {
-      if (updateDismissed || snapshot?.activeOperation !== null || applyingUpdate) {
-        cancelAutoInstallCountdown();
-        return;
-      }
-      if (autoInstallSeconds === null) {
-        cancelAutoInstallCountdown();
-        return;
-      }
-      if (autoInstallSeconds <= 1) {
-        cancelAutoInstallCountdown();
-        applyReadyUpdateNow();
-      } else {
-        autoInstallSeconds -= 1;
-      }
-    }, 1000);
+  async function handleConfirmClose(stopStackAndDocker: boolean) {
+    if (closingBusy) return;
+    closingBusy = true;
+    showCloseModal = false;
+    try {
+      await closeAppNow(stopStackAndDocker);
+    } catch {
+      closingBusy = false;
+    }
   }
 
   async function startDockerAndPoll(remember: boolean) {
@@ -138,9 +246,6 @@
       const info = await checkAppUpdate();
       if (info.status === "ready") {
         availableUpdate = info;
-        if (snapshot?.autoUpdateApp !== false) {
-          startAutoInstallCountdown();
-        }
         return;
       }
       if (info.status !== "available") return;
@@ -150,28 +255,29 @@
         const ready = await downloadAppUpdate();
         if (ready.status === "ready") {
           availableUpdate = ready;
-          startAutoInstallCountdown();
         }
       }
     } catch {
-      // Never block or disturb the user if offline or GitHub is unreachable
       updateProgress = null;
     }
   }
 
   async function refreshSnapshot() {
+    if (refreshInFlight) return;
+    refreshInFlight = true;
     try {
-      snapshot = await getDashboardSnapshot();
-      initError = null;
-      if (snapshot.activeOperation !== null && countdownTimer !== null) {
-        cancelAutoInstallCountdown();
+      const next = await getDashboardSnapshot();
+      snapshot = next;
+      if (next.activeOperation === null) {
+        globalProgress = null;
       }
+      initError = null;
       if (
         !attemptedAutoStartOnBoot &&
-        snapshot.autoStartDockerConsent &&
-        snapshot.docker.dockerFound &&
-        !snapshot.docker.daemonRunning &&
-        snapshot.docker.canLaunchDesktop
+        next.autoStartDockerConsent &&
+        next.docker.dockerFound &&
+        !next.docker.daemonRunning &&
+        next.docker.canLaunchDesktop
       ) {
         attemptedAutoStartOnBoot = true;
         startDockerAndPoll(true);
@@ -180,6 +286,7 @@
       initError = normalizeAppError(e);
     } finally {
       loading = false;
+      refreshInFlight = false;
     }
   }
 
@@ -189,14 +296,41 @@
     await refreshSnapshot();
   }
 
-  function openSecuritySettings() {
-    settingsSection = "database";
-    activeTab = "settings";
-  }
-
   onMount(() => {
+    try {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "light" || saved === "dark" || saved === "system") {
+        applyTheme(saved);
+      }
+    } catch {
+      // Keep system default
+    }
+
     let unlistenUpdate: (() => void) | undefined;
     let unlistenClosing: (() => void) | undefined;
+    let unlistenCloseReq: (() => void) | undefined;
+    let unlistenProgress: (() => void) | undefined;
+    let lastOpName = "";
+
+    onStackProgress((ev) => {
+      if (ev.operation !== lastOpName) {
+        globalDetailLines = [];
+        globalDoneMessage = null;
+        lastOpName = ev.operation;
+      }
+      globalProgress = ev;
+      if (ev.detailLine) {
+        const hasTs =
+          /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(ev.detailLine) ||
+          /^\[?\d{2}:\d{2}:\d{2}\]?\s/.test(ev.detailLine);
+        const entry = hasTs
+          ? ev.detailLine
+          : `${new Date().toTimeString().slice(0, 8)} ${ev.detailLine}`;
+        globalDetailLines = [...globalDetailLines.slice(-149), entry];
+      }
+    }).then((fn) => {
+      unlistenProgress = fn;
+    });
 
     onAppUpdateProgress((ev) => {
       updateProgress = ev;
@@ -210,6 +344,12 @@
       unlistenClosing = fn;
     });
 
+    onAppCloseRequested(() => {
+      showCloseModal = true;
+    }).then((fn) => {
+      unlistenCloseReq = fn;
+    });
+
     getAppVersion()
       .then((v) => (appVersion = v))
       .catch(() => {});
@@ -218,285 +358,528 @@
       runBackgroundAutoUpdateCheck();
     });
 
+    let pollTick = 0;
     const timer = window.setInterval(() => {
-      if (!document.hidden && snapshot && !showWizard && snapshot.activeOperation === null) {
+      if (document.hidden || !snapshot || showWizard) return;
+      pollTick += 1;
+      // Poll every 2.5s while an operation is active so completion is detected promptly,
+      // and every 7.5s when idle.
+      if (snapshot.activeOperation !== null || pollTick % 3 === 0) {
         refreshSnapshot();
       }
-    }, 3000);
+    }, 2500);
 
     return () => {
       window.clearInterval(timer);
-      cancelAutoInstallCountdown();
-      if (unlistenUpdate) unlistenUpdate();
-      if (unlistenClosing) unlistenClosing();
+      if (themePopupTimer !== null) window.clearTimeout(themePopupTimer);
+      if (toastAutoHideTimer !== null) window.clearTimeout(toastAutoHideTimer);
+      unlistenProgress?.();
+      unlistenUpdate?.();
+      unlistenClosing?.();
+      unlistenCloseReq?.();
     };
   });
 </script>
 
+<svelte:window onkeydown={handleGlobalKeydown} />
+
 <div class="app-shell">
-  <header class="topbar">
-    <div class="topbar__brand">
-      <img src={logoUrl} alt="Logo Ianseo Docker" class="topbar__logo" />
-      <div>
-        <div class="topbar__title">Ianseo Docker</div>
-        <div class="topbar__subtitle">Gestion simplifiée de vos compétitions de tir à l’arc</div>
+  {#if snapshot && !showWizard}
+    <div class="app-layout">
+      <aside class="sidebar" aria-label="Navigation principale">
+        <div class="sidebar__brand">
+          <div class="sidebar__logo-frame">
+            <img src={logoUrl} alt="Logo Ianseo Docker" class="sidebar__logo" />
+          </div>
+          <span class="sidebar__brand-name">Ianseo Docker</span>
+        </div>
+
+        <nav class="nav-rail" aria-label="Sections">
+          <!-- Pages principales simples -->
+          {#each primaryNav as tab}
+            <button
+              type="button"
+              aria-current={activeTab === tab.id ? "page" : undefined}
+              class={["nav-item", activeTab === tab.id && "nav-item--active"]}
+              onclick={() => (activeTab = tab.id)}
+            >
+              <Icon name={tab.icon} size={17} />
+              <span>{tab.label}</span>
+            </button>
+          {/each}
+
+          <hr class="nav-divider" />
+
+          <!-- Menu Réglages (dépliable dans la sidebar) -->
+          <button
+            type="button"
+            aria-expanded={settingsMenuOpen}
+            class={["nav-item", activeTab === "settings" && !settingsMenuOpen && "nav-item--active"]}
+            onclick={toggleSettingsMenu}
+          >
+            <Icon name="settings" size={17} />
+            <span>Réglages</span>
+            <span class="nav-item__chevron">
+              <Icon name={settingsMenuOpen ? "chevron-up" : "chevron-down"} size={15} />
+            </span>
+          </button>
+
+          {#if settingsMenuOpen}
+            <div class="nav-sublist" role="group" aria-label="Sous-sections Réglages">
+              {#each settingsSubNav as sub}
+                <button
+                  type="button"
+                  aria-current={activeTab === "settings" && settingsSection === sub.id ? "page" : undefined}
+                  class={[
+                    "nav-subitem",
+                    activeTab === "settings" && settingsSection === sub.id && "nav-subitem--active",
+                  ]}
+                  onclick={() => openSettingsSection(sub.id)}
+                >
+                  <span>{sub.label}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+
+          <!-- Menu Avancé (icône burger, dépliable dans la sidebar, bords arrondis identiques) -->
+          <button
+            type="button"
+            aria-expanded={advancedMenuOpen}
+            class={["nav-item", activeTab === "advanced" && !advancedMenuOpen && "nav-item--active"]}
+            onclick={toggleAdvancedMenu}
+          >
+            <Icon name="menu" size={17} />
+            <span>Avancé</span>
+            <span class="nav-item__chevron">
+              <Icon name={advancedMenuOpen ? "chevron-up" : "chevron-down"} size={15} />
+            </span>
+          </button>
+
+          {#if advancedMenuOpen}
+            <div class="nav-sublist" role="group" aria-label="Sous-sections Avancé">
+              {#each advancedSubNav as sub}
+                <button
+                  type="button"
+                  aria-current={activeTab === "advanced" && advancedSection === sub.id ? "page" : undefined}
+                  class={[
+                    "nav-subitem",
+                    sub.danger && "nav-subitem--danger",
+                    activeTab === "advanced" &&
+                      advancedSection === sub.id &&
+                      (sub.danger ? "nav-subitem--danger-active" : "nav-subitem--active"),
+                  ]}
+                  onclick={() => openAdvancedSection(sub.id)}
+                >
+                  <span>{sub.label}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </nav>
+
+        <!-- Pied de sidebar : Thème unifié à gauche, Version + icône (!) « Plus sur l'app » à droite -->
+        <div class="sidebar__footer">
+          <div class="sidebar__footer-actions">
+            <div class="theme-btn-wrap">
+              <button
+                type="button"
+                class="icon-btn icon-btn--ghost"
+                aria-label={`${themeMeta.label} — cliquer pour changer`}
+                title={`${themeMeta.label} (cliquer pour changer)`}
+                onclick={cycleTheme}
+                onmouseenter={() => (themePopupVisible = true)}
+                onmouseleave={() => {
+                  if (themePopupTimer === null) themePopupVisible = false;
+                }}
+              >
+                <Icon name={themeMeta.icon} size={18} />
+              </button>
+              {#if themePopupVisible}
+                <span class="theme-popup" role="status">{themeMeta.label}</span>
+              {/if}
+            </div>
+          </div>
+
+          <div class="sidebar__version-group">
+            {#if appVersion}
+              <span class="field__hint mono tabular" style="font-size: 0.76rem;">v{appVersion}</span>
+            {/if}
+
+            <div class="theme-btn-wrap">
+              <button
+                type="button"
+                class={[
+                  "icon-btn",
+                  activeTab === "app" ? "icon-btn--active" : "icon-btn--ghost",
+                ]}
+                style="position: relative;"
+                aria-label="Plus sur l’app"
+                aria-current={activeTab === "app" ? "page" : undefined}
+                onclick={() => (activeTab = "app")}
+                onmouseenter={() => (appInfoPopupVisible = true)}
+                onmouseleave={() => (appInfoPopupVisible = false)}
+                onfocus={() => (appInfoPopupVisible = true)}
+                onblur={() => (appInfoPopupVisible = false)}
+              >
+                <Icon name="alert-circle" size={18} />
+                {#if hasAppUpdateBadge}
+                  <span class="icon-btn__badge" aria-label="Mise à jour disponible"></span>
+                {/if}
+              </button>
+
+              {#if appInfoPopupVisible}
+                <span class="theme-popup theme-popup--right" role="tooltip">
+                  {hasAppUpdateBadge ? "Mise à jour — Plus sur l’app" : "Plus sur l’app"}
+                </span>
+              {/if}
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <div class="content-pane">
+        <main class="main-container">
+          {#if activeTab === "dashboard"}
+            <Dashboard
+              {snapshot}
+              onRefresh={refreshSnapshot}
+              onOpenLogs={() => openAdvancedSection("logs")}
+              onOpenNetworkSettings={() => openSettingsSection("network")}
+              onOpenSecuritySettings={() => openSettingsSection("database")}
+              onNotifyDone={notifyOperationDone}
+            />
+          {:else if activeTab === "backups"}
+            <Backups
+              {snapshot}
+              onRefresh={refreshSnapshot}
+              onOpenLogs={() => openAdvancedSection("logs")}
+              onNotifyDone={notifyOperationDone}
+            />
+          {:else if activeTab === "update"}
+            <Update
+              {snapshot}
+              onUpdated={(next) => (snapshot = next)}
+              onOpenLogs={() => openAdvancedSection("logs")}
+              onNotifyDone={notifyOperationDone}
+            />
+          {:else if activeTab === "app"}
+            <AppUpdate
+              {snapshot}
+              {appVersion}
+              initialUpdate={availableUpdate}
+              onUpdated={(next) => (snapshot = next)}
+              onUpdateInfoChanged={(info) => (availableUpdate = info)}
+            />
+          {:else if activeTab === "advanced"}
+            <Advanced
+              {snapshot}
+              section={advancedSection}
+              onSelectSection={(sec) => openAdvancedSection(sec)}
+              onUpdated={(next) => (snapshot = next)}
+              onNotifyDone={notifyOperationDone}
+            />
+          {:else if activeTab === "settings"}
+            <Settings
+              {snapshot}
+              section={settingsSection}
+              onUpdated={(next) => (snapshot = next)}
+              onSwitchWorkspace={handleSwitchWorkspace}
+              onOpenLogs={() => openAdvancedSection("logs")}
+              onNotifyDone={notifyOperationDone}
+            />
+          {/if}
+        </main>
       </div>
     </div>
 
-    <div style="display: flex; align-items: center; gap: 12px;">
-      {#if updateProgress?.stage === "downloading"}
-        <span class="badge badge--busy">
-          <span class="badge__dot"></span>
-          Téléchargement v{updateProgress.version}… {updateProgress.percent} %
-        </span>
-      {:else if availableUpdate?.status === "ready" && availableUpdate.availableVersion}
-        <button
-          type="button"
-          class="badge badge--busy"
-          style="border: none; cursor: pointer;"
-          disabled={applyingUpdate}
-          onclick={applyReadyUpdateNow}
-        >
-          <span class="badge__dot"></span>
-          {applyingUpdate
-            ? "Installation…"
-            : `Installer v${availableUpdate.availableVersion}`}
-        </button>
-      {:else if availableUpdate?.status === "available" && availableUpdate.availableVersion}
-        <button
-          type="button"
-          class="badge badge--busy"
-          style="border: none; cursor: pointer;"
-          onclick={() => {
-            if (!showWizard) activeTab = "update";
-          }}
-        >
-          <span class="badge__dot"></span>
-          Mise à jour v{availableUpdate.availableVersion} disponible
-        </button>
+    <div class="toast-stack" aria-label="Notifications">
+      {#if closingMessage}
+        <aside class="toast toast--info" role="status" aria-live="polite">
+          <div class="toast__row">
+            <div class="toast__content">
+              <span class="toast__dot"></span>
+              <div class="toast__text">
+                <span class="toast__title">{closingMessage}</span>
+              </div>
+            </div>
+          </div>
+        </aside>
       {/if}
-      {#if snapshot?.workspace && !showWizard}
-        <span class="field__hint mono">{snapshot.workspace.composeProjectName}</span>
-      {/if}
-      {#if appVersion}
-        <span class="field__hint mono">v{appVersion}</span>
-      {/if}
-    </div>
-  </header>
 
-  {#if closingMessage}
-    <div
-      class="card"
-      style="margin: 12px 24px 0; padding: 14px 16px; border-color: var(--primary); background: var(--surface);"
-      role="status"
-    >
-      <strong>{closingMessage}</strong>
-      <span class="field__hint" style="margin-left: 8px;">
-        La fenêtre se fermera automatiquement dans quelques secondes (mode novice).
-      </span>
-    </div>
-  {/if}
-
-  {#if dockerClosedAndLaunchable && !dockerPromptDismissed && !closingMessage}
-    <div
-      class="card"
-      style="margin: 12px 24px 0; padding: 14px 16px; border-color: var(--warning); background: var(--surface);"
-      role="status"
-    >
-      {#if autoStartingDocker}
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <span class="badge badge--busy"><span class="badge__dot"></span>Démarrage de Docker…</span>
-          <span>
-            Ouverture de Docker en cours — la détection est automatique, patientez quelques
-            instants.
-          </span>
-        </div>
-      {:else}
-        <div
-          style="display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap;"
-        >
-          <div style="flex: 1; min-width: 260px;">
-            <strong>Docker n’est pas ouvert</strong>
-            <p class="field__hint" style="margin: 4px 0 8px;">
-              Ianseo a besoin que Docker soit actif pour fonctionner. Autorisez-vous Ianseo Docker à
-              l’ouvrir automatiquement pour vous ?
-            </p>
-            <label class="checkbox-row">
-              <input type="checkbox" bind:checked={rememberDockerConsent} />
-              <span>
-                Toujours démarrer automatiquement Docker à l’ouverture d’Ianseo Docker
-              </span>
-            </label>
-            {#if dockerStartError}
-              <p class="field__hint" style="color: var(--danger); margin-top: 6px;">
-                {dockerStartError}
-              </p>
+      {#if dockerClosedAndLaunchable && !dockerPromptDismissed && !closingMessage}
+        <aside class="toast toast--warning" role="status" aria-live="polite">
+          <div class="toast__row">
+            <div class="toast__content">
+              <span class="toast__dot"></span>
+              <div class="toast__text">
+                {#if autoStartingDocker}
+                  <span class="toast__title">Ouverture du moteur Docker…</span>
+                  <span class="toast__msg">Patientez un instant.</span>
+                {:else}
+                  <span class="toast__title">Le moteur Docker n’est pas ouvert</span>
+                  <label class="checkbox-row" style="margin-top: 5px; font-size: 0.8rem;">
+                    <input type="checkbox" bind:checked={rememberDockerConsent} />
+                    <span>L’ouvrir automatiquement au lancement</span>
+                  </label>
+                  {#if dockerStartError}
+                    <div style="color: var(--danger-ink); margin-top: 4px; font-weight: 600;">
+                      {dockerStartError}
+                    </div>
+                  {/if}
+                {/if}
+              </div>
+            </div>
+            {#if !autoStartingDocker}
+              <button
+                type="button"
+                class="icon-btn icon-btn--xs"
+                aria-label="Fermer la notification"
+                title="Plus tard"
+                onclick={() => (dockerPromptDismissed = true)}
+              >
+                <Icon name="x" size={14} />
+              </button>
             {/if}
           </div>
-          <div class="actions-row" style="margin: 0; align-self: center;">
+          {#if !autoStartingDocker}
+            <div class="toast__actions">
+              <button
+                type="button"
+                class="btn btn-primary btn--sm"
+                onclick={() => startDockerAndPoll(rememberDockerConsent)}
+              >
+                Ouvrir maintenant
+              </button>
+            </div>
+          {/if}
+        </aside>
+      {/if}
+
+      {#if snapshot.securityWarnings.highRisk && !securityWarningDismissed}
+        <aside class="toast toast--warning" role="alert">
+          <div class="toast__row">
+            <div class="toast__content">
+              <span class="toast__dot"></span>
+              <div class="toast__text">
+                <span class="toast__title">Mots de passe par défaut sur le réseau</span>
+                <span class="toast__msg">Personnalisez-les avant une compétition sur Wi-Fi partagé.</span>
+              </div>
+            </div>
             <button
               type="button"
-              class="btn btn-primary"
-              onclick={() => startDockerAndPoll(rememberDockerConsent)}
+              class="icon-btn icon-btn--xs"
+              aria-label="Fermer l’alerte sécurité"
+              title="Masquer"
+              onclick={() => (securityWarningDismissed = true)}
             >
-              Démarrer Docker maintenant
-            </button>
-            <button
-              type="button"
-              class="btn btn-secondary"
-              onclick={() => (dockerPromptDismissed = true)}
-            >
-              Pas maintenant
+              <Icon name="x" size={14} />
             </button>
           </div>
-        </div>
+          <div class="toast__actions">
+            <button
+              type="button"
+              class="btn btn-secondary btn--sm"
+              onclick={() => {
+                securityWarningDismissed = true;
+                openSettingsSection("database");
+              }}
+            >
+              Sécuriser maintenant
+            </button>
+          </div>
+        </aside>
       {/if}
-    </div>
-  {/if}
 
-  {#if availableUpdate?.status === "ready" && availableUpdate.availableVersion && !updateDismissed}
-    <div
-      class="card"
-      style="margin: 12px 24px 0; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-color: var(--primary); background: var(--surface);"
-      role="status"
-    >
-      <div>
-        <strong>Mise à jour v{availableUpdate.availableVersion} prête</strong>
-        <span class="field__hint" style="margin-left: 8px;">
-          {#if applyingUpdate}
-            Installation et redémarrage de l’application en cours (Ianseo reste actif)…
-          {:else if autoInstallSeconds !== null}
-            Redémarrage automatique dans {autoInstallSeconds} s — vos conteneurs Ianseo restent actifs.
-          {:else}
-            Téléchargée et vérifiée cryptographiquement — vos conteneurs Ianseo restent actifs.
+      {#if updateProgress?.stage === "downloading"}
+        <aside class="toast toast--info" role="status" aria-live="polite">
+          <div class="toast__row">
+            <div class="toast__content">
+              <span class="toast__dot"></span>
+              <div class="toast__text">
+                <span class="toast__title">Mise à jour v{updateProgress.version} ({updateProgress.percent} %)</span>
+                <span class="toast__msg">Téléchargement en arrière-plan — Ianseo reste actif.</span>
+              </div>
+            </div>
+          </div>
+        </aside>
+      {/if}
+
+      {#if availableUpdate?.status === "ready" && availableUpdate.availableVersion && !updateDismissed}
+        <aside class="toast toast--info" role="status" aria-live="polite">
+          <div class="toast__row">
+            <div class="toast__content">
+              <span class="toast__dot"></span>
+              <div class="toast__text">
+                <span class="toast__title">Mise à jour v{availableUpdate.availableVersion} prête</span>
+                <span class="toast__msg">Vos compétitions restent actives.</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="icon-btn icon-btn--xs"
+              aria-label="Fermer la notification de mise à jour"
+              title="Plus tard"
+              disabled={applyingUpdate}
+              onclick={() => (updateDismissed = true)}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+          <div class="toast__actions">
+            <button
+              type="button"
+              class="btn btn-primary btn--sm"
+              disabled={applyingUpdate || snapshot.activeOperation !== null}
+              onclick={applyReadyUpdateNow}
+            >
+              {applyingUpdate ? "Installation…" : "Redémarrer"}
+            </button>
+          </div>
+        </aside>
+      {/if}
+
+      {#each getToasts() as toast (toast.id)}
+        <aside
+          class={["toast", `toast--${toast.tone}`]}
+          role={toast.tone === "warning" ? "alert" : "status"}
+          aria-live="polite"
+        >
+          <div class="toast__row">
+            <div class="toast__content">
+              <span class="toast__dot"></span>
+              <div class="toast__text">
+                {#if toast.title}
+                  <span class="toast__title">{toast.title}</span>
+                {/if}
+                <span class={toast.title ? "toast__msg" : "toast__title"}>{toast.message}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="icon-btn icon-btn--xs"
+              aria-label="Fermer la notification"
+              title="Fermer"
+              onclick={() => dismissToast(toast.id)}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+          {#if toast.actionLabel && toast.onAction}
+            <div class="toast__actions">
+              <button
+                type="button"
+                class="btn btn-secondary btn--sm"
+                onclick={() => {
+                  toast.onAction?.();
+                  dismissToast(toast.id);
+                }}
+              >
+                {toast.actionLabel}
+              </button>
+            </div>
           {/if}
-        </span>
+        </aside>
+      {/each}
+
+      <OperationToast
+        activeOperation={snapshot.activeOperation}
+        progress={globalProgress}
+        detailLines={globalDetailLines}
+        doneMessage={globalDoneMessage}
+        onDismiss={() => {
+          globalDoneMessage = null;
+          globalProgress = null;
+        }}
+      />
+    </div>
+  {:else}
+    <header class="topbar">
+      <div class="topbar__brand">
+        <div class="sidebar__logo-frame" style="padding: 3px 8px;">
+          <img src={logoUrl} alt="Logo Ianseo Docker" class="topbar__logo" />
+        </div>
+        <strong style="font-size: 1.05rem;">Ianseo Docker</strong>
       </div>
-      <div class="actions-row" style="margin: 0;">
+
+      <div class="actions-row">
+        <div class="theme-btn-wrap">
+          <button
+            type="button"
+            class="icon-btn icon-btn--ghost"
+            aria-label={`${themeMeta.label} — cliquer pour changer`}
+            title={`${themeMeta.label} (cliquer pour changer)`}
+            onclick={cycleTheme}
+          >
+            <Icon name={themeMeta.icon} size={18} />
+          </button>
+        </div>
+        {#if appVersion}
+          <span class="field__hint mono tabular">v{appVersion}</span>
+        {/if}
+      </div>
+    </header>
+
+    <main class="main-container">
+      {#if loading}
+        <div class="card" style="text-align: center; padding: 48px 24px;">
+          <p style="font-weight: 600;">Chargement d’Ianseo…</p>
+        </div>
+      {:else if initError}
+        <ErrorCard error={initError} onRetry={refreshSnapshot} />
+      {:else if snapshot && showWizard}
+        <Wizard
+          onComplete={(nextSnap) => {
+            snapshot = nextSnap;
+            activeTab = "dashboard";
+          }}
+        />
+      {/if}
+    </main>
+  {/if}
+</div>
+
+{#if showCloseModal}
+  <div class="modal-backdrop" role="presentation">
+    <div
+      class="modal-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="close-modal-title"
+    >
+      <div class="modal-header">
+        <h2 id="close-modal-title" style="font-size: 1.15rem;">Ianseo est encore ouvert</h2>
+      </div>
+      <p>
+        Si des arbitres ou marqueurs utilisent encore des tablettes, laissez Ianseo actif en
+        arrière-plan.
+      </p>
+      <div class="modal-footer" style="flex-direction: column; align-items: stretch;">
         <button
           type="button"
           class="btn btn-primary"
-          style="padding: 6px 12px; font-size: 0.85rem;"
-          disabled={applyingUpdate || snapshot?.activeOperation !== null}
-          onclick={applyReadyUpdateNow}
+          disabled={closingBusy}
+          onclick={() => handleConfirmClose(false)}
         >
-          {applyingUpdate ? "Installation…" : "Installer maintenant"}
+          Laisser Ianseo actif en arrière-plan (recommandé)
+        </button>
+        <button
+          type="button"
+          class="btn btn-danger-outline"
+          disabled={closingBusy}
+          onclick={() => handleConfirmClose(true)}
+        >
+          Sauvegarder et arrêter Ianseo
         </button>
         <button
           type="button"
           class="btn btn-secondary"
-          style="padding: 6px 12px; font-size: 0.85rem;"
-          disabled={applyingUpdate}
-          onclick={dismissUpdateBanner}
+          disabled={closingBusy}
+          onclick={() => (showCloseModal = false)}
         >
-          Plus tard
+          Annuler
         </button>
       </div>
     </div>
-  {/if}
-
-  {#if snapshot && !showWizard}
-    <nav class="nav-tabs" aria-label="Sections de l'application">
-      <button
-        type="button"
-        class={["nav-tab", activeTab === "dashboard" && "nav-tab--active"]}
-        onclick={() => (activeTab = "dashboard")}
-      >
-        Tableau de bord
-      </button>
-      <button
-        type="button"
-        class={["nav-tab", activeTab === "update" && "nav-tab--active"]}
-        onclick={() => (activeTab = "update")}
-      >
-        Mise à jour
-      </button>
-      <button
-        type="button"
-        class={["nav-tab", activeTab === "backups" && "nav-tab--active"]}
-        onclick={() => (activeTab = "backups")}
-      >
-        Sauvegardes
-      </button>
-      <button
-        type="button"
-        class={["nav-tab", activeTab === "logs" && "nav-tab--active"]}
-        onclick={() => (activeTab = "logs")}
-      >
-        Journaux
-      </button>
-      <button
-        type="button"
-        class={["nav-tab", activeTab === "settings" && "nav-tab--active"]}
-        onclick={() => (activeTab = "settings")}
-      >
-        Réglages
-      </button>
-      <button
-        type="button"
-        class={[
-          "nav-tab",
-          "nav-tab--danger",
-          activeTab === "reset" && "nav-tab--danger-active",
-        ]}
-        onclick={() => (activeTab = "reset")}
-      >
-        Réinitialisation
-      </button>
-    </nav>
-  {/if}
-
-  <main class="main-container">
-    {#if loading}
-      <div class="card" style="text-align: center; padding: 48px 24px;">
-        <p style="font-weight: 600;">Chargement de votre environnement Ianseo…</p>
-      </div>
-    {:else if initError}
-      <ErrorCard error={initError} onRetry={refreshSnapshot} />
-    {:else if snapshot && showWizard}
-      <Wizard
-        onComplete={(nextSnap) => {
-          snapshot = nextSnap;
-          activeTab = "dashboard";
-        }}
-      />
-    {:else if snapshot}
-      {#if activeTab === "dashboard"}
-        <Dashboard
-          {snapshot}
-          onRefresh={refreshSnapshot}
-          onSwitchWorkspace={handleSwitchWorkspace}
-          onOpenLogs={() => (activeTab = "logs")}
-          onOpenSecuritySettings={openSecuritySettings}
-        />
-      {:else if activeTab === "update"}
-        <Update
-          {snapshot}
-          onUpdated={(next) => (snapshot = next)}
-          onOpenLogs={() => (activeTab = "logs")}
-        />
-      {:else if activeTab === "backups"}
-        <Backups
-          {snapshot}
-          onSnapshotUpdated={(next) => (snapshot = next)}
-          onOpenLogs={() => (activeTab = "logs")}
-        />
-      {:else if activeTab === "logs"}
-        <Logs {snapshot} />
-      {:else if activeTab === "settings"}
-        <Settings
-          {snapshot}
-          initialSection={settingsSection}
-          onUpdated={(next) => (snapshot = next)}
-          onOpenLogs={() => (activeTab = "logs")}
-        />
-      {:else if activeTab === "reset"}
-        <Reset
-          {snapshot}
-          onResetComplete={(next) => (snapshot = next)}
-          onOpenLogs={() => (activeTab = "logs")}
-        />
-      {/if}
-    {/if}
-  </main>
-</div>
+  </div>
+{/if}

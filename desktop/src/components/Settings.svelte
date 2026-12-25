@@ -4,7 +4,6 @@
     checkPortAvailability,
     generatePasswords,
     getCustomModulesCatalog,
-    onStackProgress,
     openExternalUrl,
     pickFolder,
     rotateDatabasePasswords,
@@ -18,22 +17,30 @@
     type DashboardSnapshot,
     type EnvSettings,
     type PortCheckResult,
-    type ProgressEvent,
   } from "../lib/types";
   import ErrorCard from "./ErrorCard.svelte";
+  import InfoTip from "./InfoTip.svelte";
 
-  export type SettingsSection = "network" | "backups" | "modules" | "database" | "advanced";
+  export type SettingsSection = "network" | "backups" | "modules" | "database";
 
   interface Props {
     snapshot: DashboardSnapshot;
-    initialSection?: SettingsSection;
+    section?: SettingsSection;
     onUpdated: (next: DashboardSnapshot) => void;
+    onSwitchWorkspace: () => Promise<void>;
     onOpenLogs: () => void;
+    onNotifyDone: (msg: string) => void;
   }
 
-  let { snapshot, initialSection = "network", onUpdated, onOpenLogs }: Props = $props();
+  let {
+    snapshot,
+    section = "network",
+    onUpdated,
+    onSwitchWorkspace,
+    onOpenLogs,
+    onNotifyDone,
+  }: Props = $props();
 
-  let activeSection = $state<SettingsSection>("network");
   let draft = $state<EnvSettings>(untrack(() => ({ ...snapshot.settings })));
   let modulesCatalog = $state<CustomModuleInfo[]>([]);
   let portCheck = $state<PortCheckResult | null>(null);
@@ -41,8 +48,7 @@
   let busy = $state(false);
   let savingLifecyclePref = $state(false);
   let error = $state<AppError | null>(null);
-  let successBanner = $state<string | null>(null);
-  let progress = $state<ProgressEvent | null>(null);
+  let confirmSwitchWs = $state(false);
 
   let showDbPasswords = $state(false);
   let showRotationPanel = $state(false);
@@ -67,9 +73,40 @@
   const dbLocked = $derived(snapshot.hasExistingDbVolume);
   const stackRunning = $derived(snapshot.services.some((s) => s.state === "running"));
 
-  $effect(() => {
-    activeSection = initialSection;
+  const selectedModuleIds = $derived.by(() => {
+    const raw = (draft.ianseoModules || "none").trim();
+    if (raw === "" || raw === "none") return new Set<string>();
+    if (raw === "all" || raw === "tous") {
+      return new Set(modulesCatalog.map((m) => m.id));
+    }
+    return new Set(
+      raw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
   });
+
+  function toggleModule(id: string) {
+    const next = new Set(selectedModuleIds);
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+    }
+    if (next.size === 0) {
+      draft.ianseoModules = "none";
+    } else if (modulesCatalog.length > 0 && modulesCatalog.every((m) => next.has(m.id))) {
+      draft.ianseoModules = "all";
+    } else {
+      const ordered = modulesCatalog.map((m) => m.id).filter((mid) => next.has(mid));
+      // Keep any custom ID not present in the catalog just in case
+      for (const extra of next) {
+        if (!ordered.includes(extra)) ordered.push(extra);
+      }
+      draft.ianseoModules = ordered.join(",");
+    }
+  }
 
   // Sync draft when external snapshot changes and user has no unsaved edits
   let lastSnapshotJson = $state(untrack(() => JSON.stringify(snapshot.settings)));
@@ -84,25 +121,14 @@
   });
 
   onMount(() => {
-    let unlisten: (() => void) | undefined;
     getCustomModulesCatalog()
       .then((list) => (modulesCatalog = list))
       .catch(() => {});
-    onStackProgress((ev) => {
-      if (ev.operation === "settings" || ev.operation === "rotate-passwords") {
-        progress = ev;
-      }
-    }).then((fn) => (unlisten = fn));
-
-    return () => {
-      unlisten?.();
-    };
   });
 
   function revertDraft() {
     draft = { ...snapshot.settings };
     error = null;
-    successBanner = null;
     portCheck = null;
   }
 
@@ -133,27 +159,25 @@
   async function handleSave(applyNow: boolean) {
     busy = true;
     error = null;
-    successBanner = null;
-    progress = null;
     try {
       const next = await saveEnvSettings(draft, applyNow);
       draft = { ...next.settings };
       lastSnapshotJson = JSON.stringify(next.settings);
       onUpdated(next);
-      successBanner = applyNow && stackRunning
-        ? "Réglages enregistrés et appliqués sur le serveur Ianseo."
-        : "Réglages enregistrés dans le fichier .env.";
+      onNotifyDone(
+        applyNow && stackRunning
+          ? "Réglages enregistrés et appliqués."
+          : "Réglages enregistrés.",
+      );
     } catch (e) {
       error = normalizeAppError(e);
     } finally {
       busy = false;
-      progress = null;
     }
   }
 
   async function openPasswordRotation() {
     error = null;
-    successBanner = null;
     const generated = await generatePasswords();
     newMysqlPassword = generated.mysqlPassword;
     newRootPassword = generated.mysqlRootPassword;
@@ -169,8 +193,6 @@
   async function handleRotatePasswords() {
     busy = true;
     error = null;
-    successBanner = null;
-    progress = null;
     try {
       const next = await rotateDatabasePasswords(newMysqlPassword, newRootPassword);
       draft = { ...next.settings };
@@ -179,13 +201,11 @@
       newMysqlPassword = "";
       newRootPassword = "";
       onUpdated(next);
-      successBanner =
-        "Les mots de passe de la base de données ont été mis à jour en sécurité (MySQL, .env et Ianseo synchronisés).";
+      onNotifyDone("Mots de passe mis à jour en sécurité.");
     } catch (e) {
       error = normalizeAppError(e);
     } finally {
       busy = false;
-      progress = null;
     }
   }
 
@@ -197,60 +217,51 @@
     }
   }
 
-  const sectionTabs: { id: SettingsSection; label: string }[] = [
-    { id: "network", label: "Accès & réseau" },
-    { id: "backups", label: "Sauvegardes auto" },
-    { id: "modules", label: "Modules complémentaires" },
-    { id: "database", label: "Base de données" },
-    { id: "advanced", label: "Avancé" },
-  ];
+  const sectionMeta = $derived.by(() => {
+    switch (section) {
+      case "network":
+        return {
+          title: "Accès réseau",
+          tip: "Configurez l’accès Wi-Fi pour les tablettes et arbitres, le port web, le comportement à l’ouverture/fermeture et le dossier d’installation.",
+        };
+      case "backups":
+        return {
+          title: "Sauvegarde auto",
+          tip: "Fréquence, emplacement et historique des sauvegardes automatiques de vos compétitions.",
+        };
+      case "modules":
+        return {
+          title: "Modules tiers",
+          tip: "Modules communautaires IanseoModules (passerelle FFTA, feuilles de marque, guide interactif…). Les anciens fichiers sont nettoyés automatiquement lors d’un changement.",
+        };
+      case "database":
+        return {
+          title: "Base de données",
+          tip: "Identifiants et rotation sécurisée des mots de passe MySQL (synchronise automatiquement MySQL, .env et Ianseo). Une fois la base initialisée, les champs sont verrouillés en lecture seule pour éviter toute erreur Access denied : utilisez le bouton de rotation sécurisée.",
+        };
+    }
+  });
 </script>
 
 <div class="card">
   <div
-    style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 16px;"
+    style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px;"
   >
-    <div>
-      <h2 style="font-size: 1.35rem; margin-bottom: 4px;">Réglages de votre serveur</h2>
-      <p class="field__hint">
-        Tous les paramètres du fichier <span class="mono">.env</span>, présentés simplement sans
-        édition manuelle.
-      </p>
+    <div class="title-row">
+      <h1 style="font-size: 1.35rem;">{sectionMeta.title}</h1>
+      <InfoTip text={sectionMeta.tip} />
     </div>
 
     {#if isDirty}
       <span class="badge badge--busy">
         <span class="badge__dot"></span>
-        Modifications non enregistrées
+        Non enregistré
       </span>
     {/if}
   </div>
 
-  <div class="subtabs" role="tablist" aria-label="Catégories de réglages">
-    {#each sectionTabs as tab}
-      <button
-        type="button"
-        role="tab"
-        aria-selected={activeSection === tab.id}
-        class={["subtab", activeSection === tab.id && "subtab--active"]}
-        onclick={() => {
-          activeSection = tab.id;
-          error = null;
-        }}
-      >
-        {tab.label}
-      </button>
-    {/each}
-  </div>
-
-  {#if successBanner}
-    <div class="alert-success" style="margin-bottom: 16px;">
-      <strong>✓</strong> {successBanner}
-    </div>
-  {/if}
-
   {#if error}
-    <div style="margin-bottom: 16px;">
+    <div style="margin-bottom: 14px;">
       <ErrorCard
         {error}
         busy={busy}
@@ -265,49 +276,40 @@
     </div>
   {/if}
 
-  {#if busy && progress}
-    <div class="progress-box" style="margin-bottom: 16px;">
-      <div class="progress-box__top">
-        <span>{progress.label}</span>
-        <span>{progress.percent} %</span>
-      </div>
-      <div class="progress-track">
-        <div class="progress-fill" style="width: {progress.percent}%;"></div>
-      </div>
-    </div>
-  {/if}
-
-  {#if activeSection === "network"}
+  {#if section === "network"}
     <div class="field">
-      <span class="field__label">Accès réseau</span>
+      <div class="title-row">
+        <span class="field__label">Accès Wi-Fi et tablettes</span>
+        <InfoTip text="Choisissez si Ianseo est accessible depuis les tablettes d’arbitrage sur le même réseau Wi-Fi ou uniquement sur cet ordinateur." />
+      </div>
       <div class="grid-2">
         <button
           type="button"
+          aria-pressed={draft.webBindAddress === "0.0.0.0"}
           class={["choice-card", draft.webBindAddress === "0.0.0.0" && "choice-card--selected"]}
           onclick={() => (draft.webBindAddress = "0.0.0.0")}
         >
           <span class="choice-card__title">Réseau local (tablettes et arbitres)</span>
-          <span class="choice-card__desc">
-            Ianseo est accessible depuis tous les appareils connectés au même réseau Wi-Fi ou
-            Ethernet (<span class="mono">0.0.0.0</span>).
-          </span>
+          <span class="choice-card__desc">Accessible sur le même Wi-Fi ou Ethernet.</span>
         </button>
 
         <button
           type="button"
+          aria-pressed={draft.webBindAddress === "127.0.0.1"}
           class={["choice-card", draft.webBindAddress === "127.0.0.1" && "choice-card--selected"]}
           onclick={() => (draft.webBindAddress = "127.0.0.1")}
         >
           <span class="choice-card__title">Cet ordinateur uniquement</span>
-          <span class="choice-card__desc">
-            Ianseo reste strictement privé sur cet ordinateur (<span class="mono">127.0.0.1</span>).
-          </span>
+          <span class="choice-card__desc">Privé, aucun accès depuis d’autres appareils.</span>
         </button>
       </div>
     </div>
 
-    <div class="field" style="max-width: 360px;">
-      <label for="settings-port">Port d’accès web</label>
+    <div class="field" style="max-width: 320px;">
+      <div class="title-row">
+        <label for="settings-port">Port d’accès web</label>
+        <InfoTip text="Port utilisé dans l’adresse web (ex. 80 ou 8080). Changez-le uniquement si un autre programme l’occupe déjà." />
+      </div>
       <div class="input-row">
         <input
           id="settings-port"
@@ -318,22 +320,20 @@
           bind:value={draft.webPort}
           onchange={verifyPort}
         />
-        <button type="button" class="btn btn-secondary" onclick={verifyPort}>Vérifier</button>
+        <button type="button" class="btn btn-secondary btn--sm" onclick={verifyPort}>Vérifier</button>
       </div>
-      <span class="field__hint">
-        Port utilisé dans l’adresse de votre navigateur (ex. 80 ou 8080).
-      </span>
       {#if portCheck}
         {#if portCheck.available}
-          <span class="field__hint" style="color: var(--success); font-weight: 600;">
-            ✓ Port {portCheck.port} disponible.
+          <span class="field__hint" style="color: var(--success-ink); font-weight: 600;">
+            Port {portCheck.port} disponible.
           </span>
         {:else}
-          <div class="alert-warning" style="margin-top: 6px;">
-            Le port {portCheck.port} n’est pas disponible.
+          <span class="field__hint" style="color: var(--warning-ink); font-weight: 600;">
+            Port {portCheck.port} occupé.
             <button
               type="button"
               class="btn-link"
+              style="padding: 0 4px; font-size: inherit;"
               onclick={() => {
                 draft.webPort = portCheck!.suggestedPort;
                 verifyPort();
@@ -341,21 +341,18 @@
             >
               Utiliser {portCheck.suggestedPort}
             </button>
-          </div>
+          </span>
         {/if}
       {/if}
     </div>
 
-    <div
-      class="card"
-      style="margin-top: 20px; padding: 14px 16px; background: var(--surface);"
-    >
-      <h4 style="margin-bottom: 6px;">Comportement de Docker (mode novice / avancé)</h4>
-      <p class="field__hint" style="margin-bottom: 12px;">
-        Ces préférences sont enregistrées immédiatement et ne nécessitent pas de redémarrer Ianseo.
-      </p>
+    <div class="subcard" style="margin-top: 14px;">
+      <div class="title-row" style="margin-bottom: 10px;">
+        <h2 style="font-size: 0.98rem;">Ouverture et fermeture</h2>
+        <InfoTip text="Préférences enregistrées immédiatement sans redémarrer Ianseo." />
+      </div>
 
-      <div class="field" style="margin-bottom: 10px;">
+      <div class="field" style="margin-bottom: 8px;">
         <label class="checkbox-row">
           <input
             type="checkbox"
@@ -364,13 +361,11 @@
             onchange={() =>
               updateDockerLifecycle(!snapshot.autoStartDockerConsent, snapshot.stopDockerOnExit)}
           />
-          <span>
-            Démarrer automatiquement Docker à l’ouverture d’Ianseo Docker (s’il était fermé)
-          </span>
+          <span>Ouvrir automatiquement le moteur au démarrage de l’application</span>
         </label>
       </div>
 
-      <div class="field" style="margin-bottom: 0;">
+      <div class="field" style="margin-bottom: 10px;">
         <label class="checkbox-row">
           <input
             type="checkbox"
@@ -379,14 +374,54 @@
             onchange={() =>
               updateDockerLifecycle(snapshot.autoStartDockerConsent, !snapshot.stopDockerOnExit)}
           />
-          <span>
-            <strong>Mode novice :</strong> arrêter Ianseo et fermer Docker quand je quitte cette
-            application (libère la mémoire ; ne coupe jamais Docker si d’autres conteneurs tournent)
-          </span>
+          <span>Arrêter automatiquement Ianseo sans demander en fermant la fenêtre</span>
         </label>
       </div>
+
+      {#if snapshot.workspace}
+        <div style="padding-top: 10px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <span class="field__hint">
+            Dossier : <span class="mono">{snapshot.workspace.path}</span>
+          </span>
+          <button
+            type="button"
+            class="btn btn-secondary btn--sm"
+            disabled={busy}
+            onclick={() => (confirmSwitchWs = !confirmSwitchWs)}
+          >
+            Changer de dossier
+          </button>
+        </div>
+
+        {#if confirmSwitchWs}
+          <div class="confirm-drawer" style="margin-bottom: 0;">
+            <p style="font-size: 0.85rem; margin-bottom: 8px;">
+              Revenir à l’assistant pour choisir un autre dossier Ianseo ? Vos données actuelles restent intactes.
+            </p>
+            <div class="actions-row">
+              <button
+                type="button"
+                class="btn btn-primary btn--sm"
+                onclick={() => {
+                  confirmSwitchWs = false;
+                  onSwitchWorkspace();
+                }}
+              >
+                Confirmer
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn--sm"
+                onclick={() => (confirmSwitchWs = false)}
+              >
+                Annuler
+              </button>
+            </div>
+          </div>
+        {/if}
+      {/if}
     </div>
-  {:else if activeSection === "backups"}
+  {:else if section === "backups"}
     <div class="field">
       <label class="checkbox-row">
         <input type="checkbox" bind:checked={draft.ianseoBackupEnabled} />
@@ -471,33 +506,48 @@
         </span>
       </label>
     </div>
-  {:else if activeSection === "modules"}
-    <div class="alert-info" style="margin-bottom: 16px;">
-      Les modules communautaires <strong>IanseoModules</strong> ajoutent des fonctions pratiques
-      (passerelle FFTA, thème sombre, feuilles de marque, guide interactif…). Lors d’un changement
-      ou d’une désactivation, l’application nettoie automatiquement les anciens fichiers avant de
-      redémarrer Ianseo.
-    </div>
-
-    <div class="grid-2" style="margin-bottom: 16px;">
-      <div class="field">
-        <label for="modules-mode">Sélection des modules</label>
-        <select id="modules-mode" class="input" bind:value={draft.ianseoModules}>
-          <option value="none">Aucun module complémentaire (défaut)</option>
-          <option value="all">Installer tous les modules disponibles</option>
-          <optgroup label="Un seul module précis">
-            {#each modulesCatalog as mod}
-              <option value={mod.id}>{mod.label} ({mod.id})</option>
-            {/each}
-          </optgroup>
-        </select>
+  {:else if section === "modules"}
+    <div
+      style="display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px;"
+    >
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <span
+          class={[
+            "badge",
+            selectedModuleIds.size > 0 ? "badge--healthy" : "badge--stopped",
+          ]}
+        >
+          {#if selectedModuleIds.size === 0}
+            Aucun module actif
+          {:else if draft.ianseoModules === "all" || (modulesCatalog.length > 0 && selectedModuleIds.size >= modulesCatalog.length)}
+            Tous activés ({selectedModuleIds.size})
+          {:else}
+            {selectedModuleIds.size} / {modulesCatalog.length} activé{selectedModuleIds.size > 1 ? "s" : ""}
+          {/if}
+        </span>
+        <button
+          type="button"
+          class="btn btn-secondary btn--sm"
+          disabled={draft.ianseoModules === "all"}
+          onclick={() => (draft.ianseoModules = "all")}
+        >
+          Tout activer
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary btn--sm"
+          disabled={selectedModuleIds.size === 0}
+          onclick={() => (draft.ianseoModules = "none")}
+        >
+          Tout désactiver
+        </button>
       </div>
 
-      <div class="field">
-        <label for="modules-lang">Langue de l’installeur de modules</label>
+      <div class="field" style="margin-bottom: 0; min-width: 170px;">
+        <label for="modules-lang">Langue des modules</label>
         <select id="modules-lang" class="input" bind:value={draft.ianseoModulesLang}>
-          <option value="fr">Français (fr)</option>
-          <option value="en">Anglais (en)</option>
+          <option value="fr">Français</option>
+          <option value="en">Anglais</option>
         </select>
       </div>
     </div>
@@ -507,45 +557,40 @@
         <div
           class={[
             "module-card",
-            (draft.ianseoModules === "all" || draft.ianseoModules === mod.id) &&
-              "module-card--selected",
+            selectedModuleIds.has(mod.id) && "module-card--selected",
           ]}
         >
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-            <strong>{mod.label}</strong>
-            <span class="mono" style="font-size: 0.76rem; color: var(--text-muted);">{mod.id}</span>
+          <div>
+            <strong style="font-size: 0.92rem; display: block;">{mod.label}</strong>
+            <p class="field__hint" style="margin-top: 3px; font-size: 0.82rem;">{mod.description}</p>
           </div>
-          <p class="field__hint" style="margin: 4px 0 8px;">{mod.description}</p>
-          <div style="display: flex; justify-content: space-between; align-items: center;">
+          <div class="module-card__footer">
             <button
               type="button"
-              class="btn-link"
-              style="padding-left: 0;"
-              onclick={() => (draft.ianseoModules = mod.id)}
+              class={[
+                "btn",
+                selectedModuleIds.has(mod.id) ? "btn-primary" : "btn-secondary",
+                "btn--sm",
+              ]}
+              style="white-space: nowrap;"
+              aria-pressed={selectedModuleIds.has(mod.id)}
+              onclick={() => toggleModule(mod.id)}
             >
-              {draft.ianseoModules === mod.id ? "Sélectionné ✓" : "Choisir ce module"}
+              {selectedModuleIds.has(mod.id) ? "Activé ✓" : "Activer"}
             </button>
             <button
               type="button"
               class="btn-link"
+              style="white-space: nowrap; font-size: 0.82rem;"
               onclick={() => openExternalUrl(mod.readmeUrl)}
             >
-              Documentation ↗
+              Aide
             </button>
           </div>
         </div>
       {/each}
     </div>
-  {:else if activeSection === "database"}
-    {#if dbLocked}
-      <div class="alert-info" style="margin-bottom: 16px;">
-        <strong>Protection active :</strong> votre base de données est déjà initialisée. Ces champs
-        sont verrouillés en lecture seule pour éviter toute perte d’accès à Ianseo (<span
-          class="mono">Access denied</span
-        >). Pour modifier vos mots de passe sans risque, utilisez le bouton sécurisé ci-dessous.
-      </div>
-    {/if}
-
+  {:else if section === "database"}
     <div class="grid-2">
       <div class="field">
         <label for="db-name">Nom de la base de données</label>
@@ -690,85 +735,9 @@
         </div>
       </section>
     {/if}
-  {:else if activeSection === "advanced"}
-    <div class="alert-info" style="margin-bottom: 16px;">
-      Ces réglages avancés conviennent par défaut à la grande majorité des compétitions. Ne les
-      modifiez que pour un besoin particulier (mode hors-ligne, contrôle d’empreinte ou compte
-      développeur Ianseo).
-    </div>
-
-    <div class="grid-2">
-      <div class="field">
-        <label for="adv-ver">Version initiale d’Ianseo (AAAAMMJJ)</label>
-        <input id="adv-ver" class="input mono" maxlength="8" bind:value={draft.ianseoVersion} />
-        <span class="field__hint">
-          Utilisée uniquement lors d’une première installation (ou réinstallation sur volume vierge).
-        </span>
-      </div>
-
-      <div class="field">
-        <label for="adv-sha">Empreinte SHA-256 de l’archive ZIP (optionnel)</label>
-        <input
-          id="adv-sha"
-          class="input mono"
-          placeholder="64 caractères hexadécimaux"
-          bind:value={draft.ianseoZipSha256}
-        />
-      </div>
-    </div>
-
-    <div class="field">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={draft.ianseoAutoUpdate} />
-        <span>Vérifier et appliquer les mises à jour d’Ianseo au démarrage (décocher en mode hors-ligne)</span>
-      </label>
-    </div>
-
-    <div class="field">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={draft.ianseoUpdateForce} />
-        <span>Forcer la mise à jour même si la version semble identique</span>
-      </label>
-    </div>
-
-    <div class="grid-2">
-      <div class="field">
-        <label for="adv-dbhost">Hôte MySQL interne</label>
-        <input id="adv-dbhost" class="input mono" disabled={dbLocked} bind:value={draft.dbHost} />
-      </div>
-
-      <div class="field">
-        <label for="adv-url">URL interne de mise à jour Ianseo</label>
-        <input id="adv-url" class="input mono" bind:value={draft.ianseoUrl} />
-      </div>
-    </div>
-
-    <div class="field">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={draft.mysqlSslSkip} />
-        <span>Désactiver SSL pour la connexion MySQL interne entre conteneurs (recommandé)</span>
-      </label>
-    </div>
-
-    <div class="grid-2">
-      <div class="field">
-        <label for="adv-upd-user">Identifiant mise à jour développeur (optionnel)</label>
-        <input id="adv-upd-user" class="input" bind:value={draft.ianseoUpdateUser} />
-      </div>
-
-      <div class="field">
-        <label for="adv-upd-pass">Mot de passe mise à jour développeur (optionnel)</label>
-        <input
-          id="adv-upd-pass"
-          type="password"
-          class="input"
-          bind:value={draft.ianseoUpdatePass}
-        />
-      </div>
-    </div>
   {/if}
 
-  <div class="wizard-footer">
+  <div class={["wizard-footer", "settings-footer", isDirty && "settings-footer--dirty"]}>
     <button type="button" class="btn btn-secondary" disabled={!isDirty || busy} onclick={revertDraft}>
       Annuler les modifications
     </button>

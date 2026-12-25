@@ -48,6 +48,7 @@ Options:
   --quiet-unchanged  Suppress INFO logs when nothing changed
   --no-archive       (export) Do not archive competitions missing from DB
   --reason=LABEL     (export) Tag history snapshot filename and logs
+  --file=NAME.ianseo (import) Target a single archive inside /backups/competitions/
   -h, --help         Show this help message
 EOF
 }

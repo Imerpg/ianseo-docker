@@ -49,7 +49,11 @@ if [ "$MYSQL_PASSWORD" = "ianseo" ]; then
 fi
 
 IANSEO_ZIP="/tmp/Ianseo_${IANSEO_VERSION}.zip"
+DEFAULT_IANSEO_20250210_SHA256="a70a4acc1aebb1f9d01860e5e5dc15bcc949cf4488f1c44f72cc1a57d528f341"
 IANSEO_ZIP_SHA256="${IANSEO_ZIP_SHA256:-}"
+if [ -z "$IANSEO_ZIP_SHA256" ] && [ "$IANSEO_VERSION" = "20250210" ]; then
+    IANSEO_ZIP_SHA256="$DEFAULT_IANSEO_20250210_SHA256"
+fi
 INSTALL_DIR="/var/www/html/ianseo"
 EXTRACTED_MARKER="$INSTALL_DIR/.ianseo_extracted"
 READY_FILE="/tmp/ianseo.ready"
@@ -58,7 +62,8 @@ CONFIG_FILE="$INSTALL_DIR/Common/config.inc.php"
 DB_HOST="${DB_HOST:-db}"
 MYSQL_SSL_SKIP="${MYSQL_SSL_SKIP:-1}"
 IANSEO_URL="${IANSEO_URL:-http://localhost/ianseo/Update/index-action.php}"
-IANSEO_AUTO_UPDATE="${IANSEO_AUTO_UPDATE:-1}"
+IANSEO_AUTO_UPDATE="${IANSEO_AUTO_UPDATE:-0}"
+IANSEO_UI_OVERLAY="${IANSEO_UI_OVERLAY:-1}"
 IANSEO_UPDATE_USER="${IANSEO_UPDATE_USER:-}"
 IANSEO_UPDATE_PASS="${IANSEO_UPDATE_PASS:-}"
 IANSEO_UPDATE_FORCE="${IANSEO_UPDATE_FORCE:-0}"
@@ -67,10 +72,11 @@ IANSEO_MODULES="${IANSEO_MODULES:-none}"
 IANSEO_MODULES_LANG="${IANSEO_MODULES_LANG:-fr}"
 CUSTOM_DIR="$INSTALL_DIR/Modules/Custom"
 MODULES_MARKER="$CUSTOM_DIR/.installed_modules"
-# Pinned commit SHA and expected SHA-256 of Steph-Krs/IanseoModules install.sh
-MODULES_INSTALL_REF="${IANSEO_MODULES_REF:-01774ecd34bd8fd5e9545995a3fa3464f411b336}"
-MODULES_INSTALL_SHA256="${IANSEO_MODULES_SHA256:-68bd473e4c6c48e1f2fbacc118f9dd6ae6df89256e1ebf03e53042ce30e6f22f}"
-MODULES_INSTALL_URL="https://raw.githubusercontent.com/Steph-Krs/IanseoModules/${MODULES_INSTALL_REF}/install.sh"
+# Pinned immutable commit tarball and expected SHA-256 of Steph-Krs/IanseoModules
+# (downloads the pinned commit archive directly — never executes remote install.sh or mutable main)
+MODULES_TARBALL_REF="${IANSEO_MODULES_REF:-01774ecd34bd8fd5e9545995a3fa3464f411b336}"
+MODULES_TARBALL_SHA256="${IANSEO_MODULES_SHA256:-b90a5bfc579c55d250051d362accef55920cbf5796541f201c5ba0a7df1f4872}"
+MODULES_TARBALL_URL="https://github.com/Steph-Krs/IanseoModules/archive/${MODULES_TARBALL_REF}.tar.gz"
 
 BACKUP_CMD="/usr/local/bin/ianseo-backup"
 IANSEO_BACKUP_ENABLED="${IANSEO_BACKUP_ENABLED:-1}"
@@ -78,7 +84,7 @@ IANSEO_BACKUP_INTERVAL="${IANSEO_BACKUP_INTERVAL:-300}"
 IANSEO_BACKUP_PICTURES="${IANSEO_BACKUP_PICTURES:-1}"
 IANSEO_BACKUP_KEEP="${IANSEO_BACKUP_KEEP:-10}"
 IANSEO_AUTO_IMPORT="${IANSEO_AUTO_IMPORT:-1}"
-IANSEO_IMPORT_OVERWRITE="${IANSEO_IMPORT_OVERWRITE:-1}"
+IANSEO_IMPORT_OVERWRITE="${IANSEO_IMPORT_OVERWRITE:-0}"
 
 if ! [[ "$IANSEO_BACKUP_INTERVAL" =~ ^[0-9]+$ ]]; then
     notify "WARN" "validation" "IANSEO_BACKUP_INTERVAL='${IANSEO_BACKUP_INTERVAL}' is not a valid integer — defaulting to 300"
@@ -94,6 +100,7 @@ fi
 
 NEEDS_PERMISSIONS=0
 STARTUP_SYNC_DONE=0
+STARTUP_IMPORT_OK=0
 API_RESP=""
 APACHE_PID=""
 BACKUP_LOOP_PID=""
@@ -151,7 +158,11 @@ shutdown_apache()
 
     if [ "$STARTUP_SYNC_DONE" -eq 1 ] && [ "$IANSEO_BACKUP_ENABLED" = "1" ] && [ -x "$BACKUP_CMD" ] && [ -f "$CONFIG_FILE" ]; then
         notify "INFO" "shutdown" "running final competition backup before stop..."
-        if ! IANSEO_BACKUP_LOCK_WAIT=15 timeout 20 "$BACKUP_CMD" export --quiet-unchanged --reason=shutdown; then
+        local shutdown_export_args=(--quiet-unchanged --reason=shutdown)
+        if [ "$STARTUP_IMPORT_OK" -ne 1 ]; then
+            shutdown_export_args+=(--no-archive)
+        fi
+        if ! IANSEO_BACKUP_LOCK_WAIT=15 timeout 20 "$BACKUP_CMD" export "${shutdown_export_args[@]}"; then
             notify "WARN" "shutdown" "final competition backup did not complete"
         fi
     fi
@@ -537,14 +548,35 @@ doUpdate()
 #    - skipped if IANSEO_MODULES=none (default)
 #    - tracks installed selection in .installed_modules so adding
 #      or switching modules in .env works without manual cleanup
-#    - downloads from pinned commit SHA, verifies SHA-256,
-#      and executes as www-data (non-root)
+#    - downloads the pinned commit tarball directly, verifies its
+#      SHA-256 checksum, and copies selected modules preserving
+#      any existing module.json (no unverified remote script)
 #    - non-fatal: a failure here must not block the container
 # ------------------------------------------------------------
 install_modules()
 {
+    local modules_dirs_marker="${CUSTOM_DIR}/.installed_modules_dirs"
+
     if [ "$IANSEO_MODULES" = "none" ]; then
-        notify "INFO" "install_modules" "IANSEO_MODULES=none, skipping"
+        if [ -f "$MODULES_MARKER" ] || [ -f "$modules_dirs_marker" ] || [ -d "$CUSTOM_DIR/_shared" ]; then
+            notify "INFO" "install_modules" "IANSEO_MODULES=none — removing previously installed custom modules"
+            if [ -f "$modules_dirs_marker" ]; then
+                local prev_dir
+                while IFS= read -r prev_dir; do
+                    if [[ "$prev_dir" =~ ^[A-Za-z0-9_]+$ ]] && [ -d "${CUSTOM_DIR}/${prev_dir}" ]; then
+                        rm -rf "${CUSTOM_DIR:?}/${prev_dir}"
+                    fi
+                done < "$modules_dirs_marker"
+            fi
+            rm -rf "${CUSTOM_DIR}/_shared" "$MODULES_MARKER" "$modules_dirs_marker"
+        else
+            notify "INFO" "install_modules" "IANSEO_MODULES=none, skipping"
+        fi
+        return 0
+    fi
+
+    if ! [[ "$IANSEO_MODULES" =~ ^[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*$ ]]; then
+        notify "WARN" "install_modules" "invalid IANSEO_MODULES value '${IANSEO_MODULES}' — skipping"
         return 0
     fi
 
@@ -557,45 +589,132 @@ install_modules()
     command -v tar       > /dev/null 2>&1 || { notify "WARN" "install_modules" "tar is not installed"; return 0; }
     command -v sha256sum > /dev/null 2>&1 || { notify "WARN" "install_modules" "sha256sum is not installed"; return 0; }
 
-    notify "INFO" "install_modules" "installing modules '${IANSEO_MODULES}' into ${CUSTOM_DIR}..."
+    notify "INFO" "install_modules" "installing modules '${IANSEO_MODULES}' (${IANSEO_MODULES_LANG}) into ${CUSTOM_DIR}..."
     if ! mkdir -p "$CUSTOM_DIR" || ! chown www-data:www-data "$CUSTOM_DIR"; then
         notify "WARN" "install_modules" "cannot prepare ${CUSTOM_DIR}"
         return 0
     fi
 
-    local installer="/tmp/ianseo_modules_install.sh"
-    if ! curl -fsSL --connect-timeout 15 --max-time 60 "$MODULES_INSTALL_URL" -o "$installer" || [ ! -s "$installer" ]; then
-        notify "WARN" "install_modules" "could not download the modules installer"
-        rm -f "$installer"
+    local work_dir
+    work_dir="$(mktemp -d /tmp/ianseo_modules.XXXXXX)"
+    local tarball="${work_dir}/modules.tar.gz"
+
+    if ! curl -fsSL --connect-timeout 15 --max-time 120 "$MODULES_TARBALL_URL" -o "$tarball" || [ ! -s "$tarball" ]; then
+        notify "WARN" "install_modules" "could not download pinned modules archive (${MODULES_TARBALL_REF})"
+        rm -rf "$work_dir"
         return 0
     fi
 
-    if [ -n "$MODULES_INSTALL_SHA256" ]; then
-        if ! printf '%s  %s\n' "$MODULES_INSTALL_SHA256" "$installer" | sha256sum -c - > /dev/null 2>&1; then
-            notify "WARN" "install_modules" "SHA-256 checksum mismatch for modules installer — aborting module install"
-            rm -f "$installer"
+    if [ -n "$MODULES_TARBALL_SHA256" ]; then
+        if ! printf '%s  %s\n' "$MODULES_TARBALL_SHA256" "$tarball" | sha256sum -c - > /dev/null 2>&1; then
+            notify "WARN" "install_modules" "SHA-256 checksum mismatch for modules archive — aborting module install"
+            rm -rf "$work_dir"
             return 0
         fi
+        notify "OK" "install_modules" "modules archive SHA-256 verified"
     fi
 
-    chmod 0644 "$installer"
-    # shellcheck disable=SC2016
-    if ! su -s /bin/bash www-data -c 'IANSEO_LANG="$1" bash "$2" "$3" "$4" < /dev/null' _ \
-        "$IANSEO_MODULES_LANG" "$installer" "$IANSEO_MODULES" "$CUSTOM_DIR"; then
-        notify "WARN" "install_modules" "module installation failed — continuing without modules"
-        rm -f "$installer"
+    if ! tar -xzf "$tarball" -C "$work_dir"; then
+        notify "WARN" "install_modules" "failed to extract modules archive"
+        rm -rf "$work_dir"
         return 0
     fi
-    rm -f "$installer"
+
+    local src_dir
+    src_dir="$(find "$work_dir" -maxdepth 1 -mindepth 1 -type d -name 'IanseoModules-*' | head -n 1)"
+    if [ -z "$src_dir" ] || [ ! -d "$src_dir" ]; then
+        notify "WARN" "install_modules" "invalid modules archive layout"
+        rm -rf "$work_dir"
+        return 0
+    fi
+
+    local selected=()
+    if [ "$IANSEO_MODULES" = "all" ] || [ "$IANSEO_MODULES" = "tous" ]; then
+        local d mod_name
+        while IFS= read -r d; do
+            mod_name="$(basename "$d")"
+            selected+=("$mod_name")
+        done < <(find "$src_dir" -maxdepth 1 -mindepth 1 -type d ! -name '_*' ! -name '.*' ! -name 'tests' | sort)
+    else
+        local requested_list=()
+        IFS=',' read -r -a requested_list <<< "$IANSEO_MODULES"
+        local req existing already
+        for req in "${requested_list[@]}"; do
+            [ -z "$req" ] && continue
+            if [ ! -d "${src_dir}/${req}" ]; then
+                notify "WARN" "install_modules" "unknown module '${req}' in pinned archive — ignoring"
+                continue
+            fi
+            already=0
+            for existing in "${selected[@]+"${selected[@]}"}"; do
+                if [ "$existing" = "$req" ]; then
+                    already=1
+                    break
+                fi
+            done
+            if [ "$already" -eq 0 ]; then
+                selected+=("$req")
+            fi
+        done
+    fi
+
+    if [ "${#selected[@]}" -eq 0 ]; then
+        notify "WARN" "install_modules" "no valid modules found to install for '${IANSEO_MODULES}'"
+        rm -rf "$work_dir"
+        return 0
+    fi
+
+    # Remove previously installed catalog modules that are no longer in `selected`
+    local avail_dir avail_name still_wanted s
+    while IFS= read -r avail_dir; do
+        avail_name="$(basename "$avail_dir")"
+        still_wanted=0
+        for s in "${selected[@]}"; do
+            if [ "$s" = "$avail_name" ]; then
+                still_wanted=1
+                break
+            fi
+        done
+        if [ "$still_wanted" -eq 0 ] && [ -d "${CUSTOM_DIR}/${avail_name}" ]; then
+            rm -rf "${CUSTOM_DIR:?}/${avail_name}"
+        fi
+    done < <(find "$src_dir" -maxdepth 1 -mindepth 1 -type d ! -name '_*' ! -name '.*' ! -name 'tests' | sort)
+
+    local copy_targets=()
+    if [ -d "${src_dir}/_shared" ]; then
+        copy_targets+=("_shared")
+    fi
+    copy_targets+=("${selected[@]}")
+
+    local name keep_json
+    for name in "${copy_targets[@]}"; do
+        keep_json=""
+        if [ -f "${CUSTOM_DIR}/${name}/module.json" ]; then
+            keep_json="${work_dir}/${name}.module.json.keep"
+            cp "${CUSTOM_DIR}/${name}/module.json" "$keep_json"
+        fi
+        mkdir -p "${CUSTOM_DIR}/${name}"
+        if ! cp -a "${src_dir}/${name}/." "${CUSTOM_DIR}/${name}/"; then
+            notify "WARN" "install_modules" "failed to copy module '${name}'"
+            rm -rf "$work_dir"
+            return 0
+        fi
+        if [ -n "$keep_json" ] && [ -f "$keep_json" ]; then
+            cp "$keep_json" "${CUSTOM_DIR}/${name}/module.json"
+        fi
+    done
+
+    rm -rf "$work_dir"
 
     if [ ! -d "$CUSTOM_DIR/_shared" ]; then
-        notify "WARN" "install_modules" "installer finished but ${CUSTOM_DIR}/_shared is missing"
+        notify "WARN" "install_modules" "extraction finished but ${CUSTOM_DIR}/_shared is missing"
         return 0
     fi
 
+    printf '%s\n' "${selected[@]}" > "$modules_dirs_marker"
     printf '%s\n' "$IANSEO_MODULES" > "$MODULES_MARKER"
     NEEDS_PERMISSIONS=1
-    notify "OK" "install_modules" "modules installed"
+    notify "OK" "install_modules" "modules installed (${selected[*]})"
 }
 
 # ------------------------------------------------------------
@@ -617,9 +736,11 @@ backup_before_update()
     if [ "${comp_count:-0}" -gt 0 ] 2>/dev/null; then
         notify "INFO" "backup_before_update" "backing up ${comp_count} competition(s) before Ianseo update..."
         if ! "$BACKUP_CMD" export --no-archive --quiet-unchanged --reason=pre-update; then
-            notify "WARN" "backup_before_update" "pre-update competition backup failed — continuing with update"
+            notify "ERROR" "backup_before_update" "pre-update competition backup failed — aborting automatic update to protect data"
+            return 1
         fi
     fi
+    return 0
 }
 
 # ------------------------------------------------------------
@@ -629,18 +750,23 @@ backup_before_update()
 import_competitions()
 {
     if [ "$IANSEO_AUTO_IMPORT" != "1" ]; then
-        notify "INFO" "import_competitions" "IANSEO_AUTO_IMPORT=${IANSEO_AUTO_IMPORT}, skipping automatic import"
+        notify "INFO" "import_competitions" "IANSEO_AUTO_IMPORT=${IANSEO_AUTO_IMPORT}, skipping automatic import (archiving disabled for this run)"
+        STARTUP_IMPORT_OK=0
         return 0
     fi
 
     if [ ! -x "$BACKUP_CMD" ]; then
         notify "WARN" "import_competitions" "${BACKUP_CMD} not found — skipping automatic import"
+        STARTUP_IMPORT_OK=0
         return 0
     fi
 
     notify "INFO" "import_competitions" "checking /backups/competitions for missing or updated competitions..."
-    if ! "$BACKUP_CMD" import; then
-        notify "WARN" "import_competitions" "one or more competition backups failed to import — container continues anyway"
+    if "$BACKUP_CMD" import; then
+        STARTUP_IMPORT_OK=1
+    else
+        STARTUP_IMPORT_OK=0
+        notify "WARN" "import_competitions" "one or more competition backups failed to import — archiving disabled to protect backup files"
     fi
 }
 
@@ -651,7 +777,12 @@ import_competitions()
 backup_loop()
 {
     local sleep_pid=""
-    # shellcheck disable=SC2329
+    local export_args=(--quiet-unchanged)
+    if [ "$STARTUP_IMPORT_OK" -ne 1 ]; then
+        export_args+=(--no-archive)
+    fi
+
+    # shellcheck disable=SC2317,SC2329
     _stop_backup_loop()
     {
         if [ -n "$sleep_pid" ]; then
@@ -671,10 +802,33 @@ backup_loop()
             exit 0
         fi
 
-        if ! "$BACKUP_CMD" export --quiet-unchanged; then
+        if ! "$BACKUP_CMD" export "${export_args[@]}"; then
             notify "WARN" "backup_loop" "periodic competition backup failed"
         fi
     done
+}
+
+# ------------------------------------------------------------
+#  configure_overlay — toggle the update-resilient Apache UI overlay
+#    - active when IANSEO_UI_OVERLAY=1 and Modules/Custom/THEME is absent
+# ------------------------------------------------------------
+configure_overlay()
+{
+    if [ ! -f /etc/apache2/conf-available/z-ianseo-overlay.conf ]; then
+        return 0
+    fi
+
+    if [ "$IANSEO_UI_OVERLAY" = "1" ] && [ ! -d "${CUSTOM_DIR}/THEME" ]; then
+        a2enconf z-ianseo-overlay > /dev/null 2>&1 || true
+        notify "INFO" "overlay" "Apache UI overlay enabled (screen-only, update-resilient)"
+    else
+        a2disconf z-ianseo-overlay > /dev/null 2>&1 || true
+        if [ -d "${CUSTOM_DIR}/THEME" ]; then
+            notify "INFO" "overlay" "Apache UI overlay auto-disabled because Modules/Custom/THEME is installed"
+        else
+            notify "INFO" "overlay" "Apache UI overlay disabled (IANSEO_UI_OVERLAY=${IANSEO_UI_OVERLAY})"
+        fi
+    fi
 }
 
 # ============================================================
@@ -690,6 +844,7 @@ install_modules
 harden_permissions
 update_ianseo
 generate_config
+configure_overlay
 
 notify "OK" "main" "web_prep script completed"
 notify "INFO" "main" "starting application..."
@@ -711,16 +866,19 @@ until curl -fsS --connect-timeout 2 --max-time 5 -o /dev/null "http://localhost/
 done
 notify "OK" "main (startup)" "web server is up"
 
-# Run the update unless disabled (e.g., offline competition mode)
+# Run the update unless disabled (default: 0, respects pinned IANSEO_VERSION and offline mode)
 if [ "$IANSEO_AUTO_UPDATE" = "1" ]; then
-    backup_before_update
-    if doUpdate "$IANSEO_UPDATE_FORCE"; then
-        # Re-harden permissions (official updater sets 0666/0777) and clear OPcache
-        harden_permissions 1
-        apache2ctl graceful > /dev/null 2>&1 || true
+    if backup_before_update; then
+        if doUpdate "$IANSEO_UPDATE_FORCE"; then
+            # Re-harden permissions (official updater sets 0666/0777) and clear OPcache
+            harden_permissions 1
+            apache2ctl graceful > /dev/null 2>&1 || true
+        else
+            notify "WARN" "main (update)" "Ianseo update failed — re-hardening permissions and continuing"
+            harden_permissions 1
+        fi
     else
-        notify "WARN" "main (update)" "Ianseo update failed — container continues anyway"
-        harden_permissions 0
+        notify "WARN" "main (update)" "skipping Ianseo update because pre-update backup failed"
     fi
 else
     notify "INFO" "main (update)" "IANSEO_AUTO_UPDATE=${IANSEO_AUTO_UPDATE}, skipping automatic update"
@@ -731,8 +889,9 @@ import_competitions
 STARTUP_SYNC_DONE=1
 
 # Ensure any pre-existing DB competitions are backed up immediately on startup
+# Always pass --no-archive here so a skipped/failed import or empty DB never moves backups into archived/
 if [ "$IANSEO_BACKUP_ENABLED" = "1" ] && [ -x "$BACKUP_CMD" ]; then
-    if ! "$BACKUP_CMD" export --quiet-unchanged; then
+    if ! "$BACKUP_CMD" export --no-archive --quiet-unchanged; then
         notify "WARN" "main (backup)" "initial competition backup failed — container continues anyway"
     fi
 fi
