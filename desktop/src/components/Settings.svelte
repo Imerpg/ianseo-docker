@@ -73,6 +73,41 @@
   const dbLocked = $derived(snapshot.hasExistingDbVolume);
   const stackRunning = $derived(snapshot.services.some((s) => s.state === "running"));
 
+  const selectedModuleIds = $derived.by(() => {
+    const raw = (draft.ianseoModules || "none").trim();
+    if (raw === "" || raw === "none") return new Set<string>();
+    if (raw === "all" || raw === "tous") {
+      return new Set(modulesCatalog.map((m) => m.id));
+    }
+    return new Set(
+      raw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+  });
+
+  function toggleModule(id: string) {
+    const next = new Set(selectedModuleIds);
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+    }
+    if (next.size === 0) {
+      draft.ianseoModules = "none";
+    } else if (modulesCatalog.length > 0 && modulesCatalog.every((m) => next.has(m.id))) {
+      draft.ianseoModules = "all";
+    } else {
+      const ordered = modulesCatalog.map((m) => m.id).filter((mid) => next.has(mid));
+      // Keep any custom ID not present in the catalog just in case
+      for (const extra of next) {
+        if (!ordered.includes(extra)) ordered.push(extra);
+      }
+      draft.ianseoModules = ordered.join(",");
+    }
+  }
+
   // Sync draft when external snapshot changes and user has no unsaved edits
   let lastSnapshotJson = $state(untrack(() => JSON.stringify(snapshot.settings)));
   $effect(() => {
@@ -471,21 +506,43 @@
       </label>
     </div>
   {:else if section === "modules"}
-    <div class="grid-2" style="margin-bottom: 14px;">
-      <div class="field" style="margin-bottom: 0;">
-        <label for="modules-mode">Sélection active</label>
-        <select id="modules-mode" class="input" bind:value={draft.ianseoModules}>
-          <option value="none">Aucun module (défaut)</option>
-          <option value="all">Tous les modules</option>
-          <optgroup label="Un module précis">
-            {#each modulesCatalog as mod}
-              <option value={mod.id}>{mod.label}</option>
-            {/each}
-          </optgroup>
-        </select>
+    <div
+      style="display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px;"
+    >
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <span
+          class={[
+            "badge",
+            selectedModuleIds.size > 0 ? "badge--healthy" : "badge--stopped",
+          ]}
+        >
+          {#if selectedModuleIds.size === 0}
+            Aucun module actif
+          {:else if draft.ianseoModules === "all" || (modulesCatalog.length > 0 && selectedModuleIds.size >= modulesCatalog.length)}
+            Tous activés ({selectedModuleIds.size})
+          {:else}
+            {selectedModuleIds.size} / {modulesCatalog.length} activé{selectedModuleIds.size > 1 ? "s" : ""}
+          {/if}
+        </span>
+        <button
+          type="button"
+          class="btn btn-secondary btn--sm"
+          disabled={draft.ianseoModules === "all"}
+          onclick={() => (draft.ianseoModules = "all")}
+        >
+          Tout activer
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary btn--sm"
+          disabled={selectedModuleIds.size === 0}
+          onclick={() => (draft.ianseoModules = "none")}
+        >
+          Tout désactiver
+        </button>
       </div>
 
-      <div class="field" style="margin-bottom: 0;">
+      <div class="field" style="margin-bottom: 0; min-width: 170px;">
         <label for="modules-lang">Langue des modules</label>
         <select id="modules-lang" class="input" bind:value={draft.ianseoModulesLang}>
           <option value="fr">Français</option>
@@ -499,8 +556,7 @@
         <div
           class={[
             "module-card",
-            (draft.ianseoModules === "all" || draft.ianseoModules === mod.id) &&
-              "module-card--selected",
+            selectedModuleIds.has(mod.id) && "module-card--selected",
           ]}
         >
           <div>
@@ -510,12 +566,16 @@
           <div class="module-card__footer">
             <button
               type="button"
-              class={["btn", draft.ianseoModules === mod.id ? "btn-primary" : "btn-secondary", "btn--sm"]}
+              class={[
+                "btn",
+                selectedModuleIds.has(mod.id) ? "btn-primary" : "btn-secondary",
+                "btn--sm",
+              ]}
               style="white-space: nowrap;"
-              onclick={() =>
-                (draft.ianseoModules = draft.ianseoModules === mod.id ? "none" : mod.id)}
+              aria-pressed={selectedModuleIds.has(mod.id)}
+              onclick={() => toggleModule(mod.id)}
             >
-              {draft.ianseoModules === mod.id ? "Sélectionné" : "Choisir"}
+              {selectedModuleIds.has(mod.id) ? "Activé ✓" : "Activer"}
             </button>
             <button
               type="button"

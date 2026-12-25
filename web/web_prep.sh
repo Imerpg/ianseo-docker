@@ -560,7 +560,7 @@ install_modules()
         return 0
     fi
 
-    if ! [[ "$IANSEO_MODULES" =~ ^[A-Za-z0-9_]+$ ]]; then
+    if ! [[ "$IANSEO_MODULES" =~ ^[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*$ ]]; then
         notify "WARN" "install_modules" "invalid IANSEO_MODULES value '${IANSEO_MODULES}' — skipping"
         return 0
     fi
@@ -620,16 +620,31 @@ install_modules()
             mod_name="$(basename "$d")"
             selected+=("$mod_name")
         done < <(find "$src_dir" -maxdepth 1 -mindepth 1 -type d ! -name '_*' ! -name '.*' ! -name 'tests' | sort)
-    elif [ -d "${src_dir}/${IANSEO_MODULES}" ]; then
-        selected=("$IANSEO_MODULES")
     else
-        notify "WARN" "install_modules" "unknown module '${IANSEO_MODULES}' in pinned archive — skipping"
-        rm -rf "$work_dir"
-        return 0
+        local requested_list=()
+        IFS=',' read -r -a requested_list <<< "$IANSEO_MODULES"
+        local req existing already
+        for req in "${requested_list[@]}"; do
+            [ -z "$req" ] && continue
+            if [ ! -d "${src_dir}/${req}" ]; then
+                notify "WARN" "install_modules" "unknown module '${req}' in pinned archive — ignoring"
+                continue
+            fi
+            already=0
+            for existing in "${selected[@]+"${selected[@]}"}"; do
+                if [ "$existing" = "$req" ]; then
+                    already=1
+                    break
+                fi
+            done
+            if [ "$already" -eq 0 ]; then
+                selected+=("$req")
+            fi
+        done
     fi
 
     if [ "${#selected[@]}" -eq 0 ]; then
-        notify "WARN" "install_modules" "no modules found to install"
+        notify "WARN" "install_modules" "no valid modules found to install for '${IANSEO_MODULES}'"
         rm -rf "$work_dir"
         return 0
     fi

@@ -274,14 +274,13 @@ impl EnvSettings {
         if self.ianseo_modules_lang != "fr" && self.ianseo_modules_lang != "en" {
             return Err("La langue des modules complémentaires doit être « fr » ou « en ».".to_string());
         }
-        if self.ianseo_modules.trim().is_empty()
-            || !self
-                .ianseo_modules
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
+        let modules_valid = !self.ianseo_modules.trim().is_empty()
+            && self.ianseo_modules.split(',').all(|part| {
+                !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+        if !modules_valid {
             return Err(
-                "La sélection de modules complémentaires est invalide (utilisez none, all ou un identifiant de module)."
+                "La sélection de modules complémentaires est invalide (utilisez none, all ou des identifiants séparés par des virgules)."
                     .to_string(),
             );
         }
@@ -910,6 +909,15 @@ MYSQL_PASSWORD=oldpass
         s.ianseo_update_pass = "DevUpdateSecret99".to_string();
         s.ianseo_backup_pictures = false;
         s.mysql_ssl_skip = false;
+        s.ianseo_modules = "GUIDE,THEME,POULES".to_string();
+        assert!(s.validate().is_ok());
+
+        s.ianseo_modules = "GUIDE,,POULES".to_string();
+        assert!(s.validate().is_err());
+
+        s.ianseo_modules = "GUIDE;rm -rf /".to_string();
+        assert!(s.validate().is_err());
+
         s.ianseo_modules = "GUIDE".to_string();
         assert!(s.validate().is_ok());
 
