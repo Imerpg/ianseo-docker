@@ -36,7 +36,11 @@
   let restoreTab = $state<"history" | "archived">("history");
   let search = $state("");
   let limit = $state(12);
-  let pendingRestore = $state<{ category: "history" | "archived"; fileName: string } | null>(null);
+  let pendingRestore = $state<{
+    category: "history" | "archived";
+    fileName: string;
+    label: string;
+  } | null>(null);
   let confirmPurge = $state(false);
 
   const isBusy = $derived(busy || snapshot.activeOperation !== null);
@@ -44,12 +48,13 @@
   const currentList = $derived.by(() => {
     const raw = restoreTab === "history" ? (overview?.history ?? []) : (overview?.archived ?? []);
     const q = search.trim().toLowerCase();
-    const mapped = raw.map((file) => ({ file, meta: parseSnapshotMeta(file.fileName) }));
+    const mapped = raw.map((file) => ({ file, meta: parseSnapshotMeta(file) }));
     if (!q) return mapped;
     return mapped.filter(
       ({ file, meta }) =>
         file.fileName.toLowerCase().includes(q) ||
         meta.code.toLowerCase().includes(q) ||
+        meta.dateLabel.toLowerCase().includes(q) ||
         (meta.tag && meta.tag.toLowerCase().includes(q)),
     );
   });
@@ -75,26 +80,53 @@
     return `${bytes} o`;
   }
 
-  function parseSnapshotMeta(rawName: string): { code: string; tag: string | null } {
-    const clean = rawName.replace(/\.ianseo$/i, "");
+  function formatSnapshotDate(rawName: string, fallbackModifiedAt: string): string {
+    let date: Date | null = null;
+    const tsMatch = rawName.match(/(?:_|^)(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
+    if (tsMatch) {
+      const [, y, m, d, hh, mm, ss] = tsMatch;
+      date = new Date(Date.UTC(+y, +m - 1, +d, +hh, +mm, +ss));
+    } else {
+      const modMatch = fallbackModifiedAt.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})/);
+      if (modMatch) {
+        const [, y, m, d, hh, mm] = modMatch;
+        date = new Date(Date.UTC(+y, +m - 1, +d, +hh, +mm, 0));
+      }
+    }
+
+    if (!date || Number.isNaN(date.getTime())) {
+      return fallbackModifiedAt;
+    }
+
+    const sameYear = date.getFullYear() === new Date().getFullYear();
+    const dayPart = new Intl.DateTimeFormat("fr-FR", {
+      day: "numeric",
+      month: "short",
+      ...(sameYear ? {} : { year: "numeric" }),
+    }).format(date);
+    const timePart = new Intl.DateTimeFormat("fr-FR", {
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(date);
+    return `${dayPart} à ${timePart}`;
+  }
+
+  function parseSnapshotMeta(file: {
+    fileName: string;
+    modifiedAt: string;
+    category: string;
+  }): { code: string; tag: string | null; isManual: boolean; dateLabel: string } {
+    const clean = file.fileName.replace(/\.ianseo$/i, "");
     const parts = clean.split("/");
-    const folder = parts.length > 1 ? parts[0] : "";
     const base = parts[parts.length - 1];
 
-    let tag: string | null = null;
-    if (folder.startsWith("reset_")) tag = "Réinitialisation";
-    else if (folder.startsWith("pre-sql-restore_")) tag = "Avant SQL";
-    else if (base.includes("_pre-update")) tag = "Avant mise à jour";
-    else if (base.includes("_pre-restore")) tag = "Avant restauration";
-    else if (base.includes("_pre-import")) tag = "Avant import";
-    else if (base.includes("_pre-reset")) tag = "Avant réinitialisation";
-    else if (base.includes("_deleted_")) tag = "Supprimée";
-    else if (base.includes("_manual")) tag = "Manuelle";
-    else if (base.includes("_shutdown")) tag = "À l’arrêt";
+    const isManual = base.includes("_manual");
+    const tag = file.category === "archived" ? null : isManual ? "Manuelle" : "Auto";
 
     const codeMatch = base.match(/^([^_]+)_(?:deleted_)?\d{8}-\d{6}/);
     const code = codeMatch ? codeMatch[1] : base;
-    return { code, tag };
+    const dateLabel = formatSnapshotDate(file.fileName, file.modifiedAt);
+    return { code, tag, isManual, dateLabel };
   }
 
   function syncBadge(state: string): { label: string; cls: string } {
@@ -363,7 +395,7 @@
         {#if pendingRestore}
           <div class="confirm-drawer" style="margin-top: 0;">
             <p style="font-size: 0.85rem; margin-bottom: 8px;">
-              Restaurer <strong class="mono">{pendingRestore.fileName}</strong> ?
+              Restaurer <strong>{pendingRestore.label}</strong> ?
             </p>
             <div class="actions-row">
               <button type="button" class="btn btn-primary btn--sm" disabled={isBusy} onclick={executeRestore}>
@@ -397,22 +429,30 @@
                   <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                     <strong style="font-size: 0.88rem;">{meta.code}</strong>
                     {#if meta.tag}
-                      <span class="badge badge--stopped" style="padding: 1px 7px; font-size: 0.72rem;">
+                      <span
+                        class={["badge", meta.isManual ? "badge--healthy" : "badge--stopped"]}
+                        style="padding: 1px 7px; font-size: 0.72rem;"
+                      >
                         {meta.tag}
                       </span>
                     {/if}
                   </div>
-                  <div class="field__hint tabular" style="font-size: 0.76rem; margin-top: 2px;">
-                    {file.modifiedAt} — {formatSize(file.sizeBytes)}
+                  <div class="field__hint tabular" style="font-size: 0.78rem; margin-top: 2px;">
+                    {meta.dateLabel} — {formatSize(file.sizeBytes)}
                   </div>
                 </div>
                 <button
                   type="button"
                   class="icon-btn"
                   disabled={isBusy}
-                  aria-label={`Restaurer ${meta.code} (${file.modifiedAt})`}
+                  aria-label={`Restaurer ${meta.code} (${meta.dateLabel})`}
                   title="Restaurer cette version"
-                  onclick={() => (pendingRestore = { category: restoreTab, fileName: file.fileName })}
+                  onclick={() =>
+                    (pendingRestore = {
+                      category: restoreTab,
+                      fileName: file.fileName,
+                      label: `${meta.code} du ${meta.dateLabel}`,
+                    })}
                 >
                   <Icon name="restart" size={15} />
                 </button>
