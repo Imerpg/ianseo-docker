@@ -84,6 +84,7 @@
     if (folder.startsWith("reset_")) tag = "Réinitialisation";
     else if (folder.startsWith("pre-sql-restore_")) tag = "Avant SQL";
     else if (base.includes("_pre-update")) tag = "Avant mise à jour";
+    else if (base.includes("_pre-restore")) tag = "Avant restauration";
     else if (base.includes("_pre-import")) tag = "Avant import";
     else if (base.includes("_pre-reset")) tag = "Avant réinitialisation";
     else if (base.includes("_deleted_")) tag = "Supprimée";

@@ -1533,6 +1533,16 @@ pub async fn run_competition_export(
     }
 }
 
+fn is_unknown_file_option_error(err: &AppError) -> bool {
+    err.technical_details
+        .as_deref()
+        .map(|d| {
+            let lower = d.to_ascii_lowercase();
+            lower.contains("unknown option") && lower.contains("--file=")
+        })
+        .unwrap_or(false)
+}
+
 #[tauri::command]
 pub async fn import_competition_file(
     source_path: String,
@@ -1567,7 +1577,14 @@ pub async fn import_competition_file(
             if svcs.iter().any(|s| s.service == "web" && s.state == "running") {
                 let file_arg = format!("--file={staged_name}");
                 let outcome =
-                    run_ianseo_backup_cmd(&bin, &ws, &["import", &file_arg], &secrets).await?;
+                    match run_ianseo_backup_cmd(&bin, &ws, &["import", &file_arg], &secrets).await {
+                        Ok(out) => out,
+                        Err(err) if is_unknown_file_option_error(&err) => {
+                            // Backward-compatibility with containers built before `--file=` was added.
+                            run_ianseo_backup_cmd(&bin, &ws, &["import"], &secrets).await?
+                        }
+                        Err(err) => return Err(err),
+                    };
                 notice = if outcome.lock_busy {
                     "Fichier copié ; une synchronisation est déjà en cours, il sera importé automatiquement sous peu."
                         .to_string()
@@ -1631,16 +1648,53 @@ pub async fn restore_competition_snapshot(
                 // Target ONLY the single restored competition file so other active competitions
                 // in the database are never overwritten by stale local files.
                 let file_arg = format!("--file={target_name}");
-                let outcome = run_ianseo_backup_cmd(
+                let (outcome, used_legacy_fallback) = match run_ianseo_backup_cmd(
                     &bin,
                     &ws,
                     &["import", "--force", &file_arg],
                     &secrets,
                 )
-                .await?;
+                .await
+                {
+                    Ok(out) => (out, false),
+                    Err(err) if is_unknown_file_option_error(&err) => {
+                        // Older Docker image without `--file=`:
+                        // 1) Export all active competitions from MySQL (with `--no-archive` and a
+                        //    `pre-restore` snapshot) so no other competition can be overwritten by
+                        //    a stale `.ianseo` file on disk.
+                        // 2) Re-stage the requested snapshot into `backups/competitions/<target_name>`.
+                        // 3) Run `ianseo-backup import --force`.
+                        let export_out = run_ianseo_backup_cmd(
+                            &bin,
+                            &ws,
+                            &["export", "--no-archive", "--reason=pre-restore"],
+                            &secrets,
+                        )
+                        .await?;
+                        if export_out.lock_busy {
+                            (export_out, true)
+                        } else {
+                            let _ = restore_local_backup_file(&ws, &category, &file_name)
+                                .map_err(AppError::validation)?;
+                            let import_out = run_ianseo_backup_cmd(
+                                &bin,
+                                &ws,
+                                &["import", "--force"],
+                                &secrets,
+                            )
+                            .await?;
+                            (import_out, true)
+                        }
+                    }
+                    Err(err) => return Err(err),
+                };
                 notice = if outcome.lock_busy {
                     "Archive restaurée sur disque ; une synchronisation tourne déjà, réessayez l'import dans un instant."
                         .to_string()
+                } else if used_legacy_fallback {
+                    format!(
+                        "Version {target_name} restaurée dans Ianseo (copie de sécurité conservée dans l'historique). Pensez à mettre à jour le serveur dans Avancé → Version & serveur pour activer le nouveau moteur de sauvegarde."
+                    )
                 } else {
                     format!(
                         "Version {target_name} restaurée dans Ianseo (les autres compétitions n'ont pas été touchées et une copie de sécurité a été conservée dans l'historique)."
@@ -2720,7 +2774,11 @@ pub async fn open_workspace_folder(
 
 #[cfg(test)]
 mod tests {
-    use super::{effective_updater_pubkey, normalize_reset_confirmation, validate_external_url};
+    use super::{
+        effective_updater_pubkey, is_unknown_file_option_error, normalize_reset_confirmation,
+        validate_external_url,
+    };
+    use crate::errors::classify_docker_error;
 
     #[test]
     fn validate_external_url_allows_http_and_https_and_blocks_other_schemes() {
@@ -2752,5 +2810,24 @@ mod tests {
             !key.is_empty(),
             "updater pubkey must be embedded in tauri.conf.json or TAURI_UPDATER_PUBKEY"
         );
+    }
+
+    #[test]
+    fn detects_legacy_container_unknown_file_option_error() {
+        let legacy = classify_docker_error(
+            "2026-12-25T09:30:32Z [ERROR] ianseo_backup: unknown option: --file=hbtyfdhf.ianseo",
+            None,
+            None,
+            &[],
+        );
+        assert!(is_unknown_file_option_error(&legacy));
+
+        let other = classify_docker_error(
+            "2026-12-25T09:30:32Z [ERROR] database unreachable",
+            None,
+            None,
+            &[],
+        );
+        assert!(!is_unknown_file_option_error(&other));
     }
 }
