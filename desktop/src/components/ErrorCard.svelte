@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { AppError } from "../lib/types";
   import { openExternalUrl } from "../lib/api";
+  import ConsoleOutput from "./ConsoleOutput.svelte";
 
   interface Props {
     error: AppError;
@@ -350,7 +351,9 @@
           {copied ? "Copié ✓" : "Copier"}
         </button>
       </div>
-      <pre>{error.technicalDetails}</pre>
+      <div style="margin-top: 6px;">
+        <ConsoleOutput text={error.technicalDetails} maxHeight="220px" />
+      </div>
     </details>
   {/if}
 </section>

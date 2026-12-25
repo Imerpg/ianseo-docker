@@ -28,6 +28,7 @@
     type ProgressEvent,
     type WorkspaceInspection,
   } from "../lib/types";
+  import ConsoleOutput from "./ConsoleOutput.svelte";
   import ErrorCard from "./ErrorCard.svelte";
 
   interface Props {
@@ -119,7 +120,13 @@
       unlisten = await onStackProgress((ev) => {
         progress = ev;
         if (ev.detailLine) {
-          detailLines = [...detailLines.slice(-149), ev.detailLine];
+          const hasTs =
+            /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(ev.detailLine) ||
+            /^\[?\d{2}:\d{2}:\d{2}\]?\s/.test(ev.detailLine);
+          const entry = hasTs
+            ? ev.detailLine
+            : `${new Date().toTimeString().slice(0, 8)} ${ev.detailLine}`;
+          detailLines = [...detailLines.slice(-149), entry];
         }
       });
     })();
@@ -819,7 +826,9 @@
       {#if detailLines.length > 0}
         <details class="tech-details" style="margin-bottom: 14px;">
           <summary>Détails techniques du démarrage ({detailLines.length} lignes)</summary>
-          <pre>{detailLines.join("\n")}</pre>
+          <div style="margin-top: 6px;">
+            <ConsoleOutput lines={detailLines} maxHeight="220px" follow={true} />
+          </div>
         </details>
       {/if}
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ConsoleOutput from "./ConsoleOutput.svelte";
   import Icon from "./Icon.svelte";
   import type { ActiveOperation, ProgressEvent } from "../lib/types";
 
@@ -25,7 +26,7 @@
 
 {#if visible}
   <aside
-    class={["op-toast", !isRunning && "op-toast--done"]}
+    class={["op-toast", !isRunning && "op-toast--done", expanded && detailLines.length > 0 && "op-toast--expanded"]}
     role="status"
     aria-live="polite"
     aria-label="Activité en cours"
@@ -78,7 +79,9 @@
     </div>
 
     {#if expanded && detailLines.length > 0}
-      <pre class="op-toast__console">{detailLines.slice(-80).join("\n")}</pre>
+      <div style="margin-top: 2px;">
+        <ConsoleOutput lines={detailLines.slice(-80)} maxHeight="220px" follow={true} />
+      </div>
     {/if}
   </aside>
 {/if}

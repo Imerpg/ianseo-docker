@@ -896,6 +896,11 @@ select {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  transition: width 0.18s ease;
+}
+
+.op-toast--expanded {
+  width: min(680px, calc(100vw - 36px));
 }
 
 .op-toast--done {
@@ -1555,10 +1560,20 @@ select {
   line-height: 1.48;
 }
 
+.log-viewport--embedded {
+  height: auto;
+  padding: 8px 10px;
+  font-size: 0.76rem;
+}
+
 .log-empty {
   color: var(--console-ts);
   text-align: center;
   padding: 56px 16px;
+}
+
+.log-empty--compact {
+  padding: 14px 12px;
 }
 
 .log-row {

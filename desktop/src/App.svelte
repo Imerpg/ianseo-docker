@@ -318,7 +318,13 @@
       }
       globalProgress = ev;
       if (ev.detailLine) {
-        globalDetailLines = [...globalDetailLines.slice(-149), ev.detailLine];
+        const hasTs =
+          /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(ev.detailLine) ||
+          /^\[?\d{2}:\d{2}:\d{2}\]?\s/.test(ev.detailLine);
+        const entry = hasTs
+          ? ev.detailLine
+          : `${new Date().toTimeString().slice(0, 8)} ${ev.detailLine}`;
+        globalDetailLines = [...globalDetailLines.slice(-149), entry];
       }
     }).then((fn) => {
       unlistenProgress = fn;
