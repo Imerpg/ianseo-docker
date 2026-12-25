@@ -31,7 +31,6 @@
     class="infotip__trigger"
     aria-label={label}
     aria-expanded={open}
-    title={text}
     onclick={(e) => {
       e.stopPropagation();
       open = !open;
