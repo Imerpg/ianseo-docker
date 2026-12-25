@@ -28,11 +28,17 @@
 
 ## Application de bureau _(recommandé — sans terminal)_
 
-Une application visuelle **Ianseo Docker** (Windows 10/11 et Ubuntu/Debian en release officielle ; macOS compilable depuis les sources) couvre l’ensemble du cycle de vie d’Ianseo sans aucune commande :
+Une application visuelle **Ianseo Docker** (Windows 10/11 et Ubuntu/Debian en release officielle ; macOS compilable depuis les sources) couvre l’ensemble du cycle de vie d’Ianseo sans aucune commande ni jargon technique :
 
-- **Assistant de premier lancement** : vérification de Docker, choix du port libre, accès réseau local (tablettes/arbitres + QR code plein écran) et génération automatique de mots de passe forts.
-- **Migration transparente** : possibilité d’ouvrir un dossier `ianseo-docker` existant en conservant intégralement vos compétitions, réglages `.env` et volumes Docker.
-- **Gestion quotidienne** : Démarrer, Arrêter, Redémarrer, Ouvrir Ianseo, Mises à jour avec progression en direct et version figée hors-ligne par défaut, Sauvegardes `.ianseo` + SQL complet + nettoyage RGPD de fin de saison, Journaux filtrables/exportables, Réglages `.env` & Modules Custom, thème clair/sombre et Réinitialisation avec double confirmation.
+- **Assistant de premier lancement** : vérification (ou installation assistée) de Docker, choix automatique d’un port libre, accès réseau local pour tablettes/arbitres et génération automatique de mots de passe forts.
+- **Migration transparente** : ouverture d’un dossier `ianseo-docker` existant en conservant intégralement vos compétitions, réglages `.env` et volumes Docker.
+- **Utilisation quotidienne simplifiée** :
+  - **Accueil** : démarrage / arrêt / redémarrage en un clic, lien direct vers Ianseo, accès Wi-Fi tablettes & arbitres (QR code agrandissable) et compteur de compétitions sauvegardées.
+  - **Sauvegardes** : export manuel, import `.ianseo`, historique simplifié (*Auto* / *Manuelle* en heure locale), restauration ciblée d’une seule compétition et bouton **Nettoyer** (RGPD).
+  - **Mise à jour** : interrupteur **Mode compétition hors-ligne** (version figée par défaut) et mise à jour d’Ianseo avec suivi dans une notification discrète en bas à droite (avec console en direct).
+- **Réglages** _(menu déroulant)_ : **Accès réseau**, **Sauvegarde auto**, **Modules tiers** (activation à la carte de 1 à 18 modules `IanseoModules`), et **Base de données** (rotation sécurisée des mots de passe).
+- **Avancé** _(menu ☰)_ : **Version & serveur** (installer une version précise d’Ianseo, reconstruire l’environnement, restaurer un instantané `.app-backup/`), **Base SQL** (export/import `.sql`), **Journaux** (console colorée filtrable et rapport d’aide masquant les mots de passe), **Paramètres système** et **Réinitialisation** sécurisée.
+- **Confort & confidentialité** : thème **Clair / Sombre / Auto** accessible en un clic en bas à gauche, mises à jour signées de l’application (icône `!` à côté de la version) et fermeture propre avec confirmation.
 
 ### Télécharger l’installeur
 Rendez-vous sur la page **[GitHub Releases](https://github.com/Imerpg/ianseo-docker/releases)** :
@@ -44,7 +50,7 @@ Rendez-vous sur la page **[GitHub Releases](https://github.com/Imerpg/ianseo-doc
 <summary>Premier lancement (Windows SmartScreen) et retour en arrière</summary>
 
 - **Windows SmartScreen** *(tant que la signature SignPath OSS n’est pas encore active)* : cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
-- **Retour en arrière (rollback)** : réinstallez simplement une version antérieure depuis [GitHub Releases](https://github.com/Imerpg/ianseo-docker/releases) — vos réglages `.env`, vos volumes Docker et `./backups/` restent intacts. Pour les fichiers serveur, l’onglet **Mises à jour** permet de restaurer un instantané `.app-backup/` en un clic.
+- **Retour en arrière (rollback)** : réinstallez simplement une version antérieure depuis [GitHub Releases](https://github.com/Imerpg/ianseo-docker/releases) — vos réglages `.env`, vos volumes Docker et `./backups/` restent intacts. Pour les fichiers serveur, l’onglet **Avancé → Version & serveur** permet de restaurer un instantané `.app-backup/` en un clic.
 - **Compiler depuis les sources / publier une release** : voir [`desktop/RELEASE.md`](desktop/RELEASE.md).
 
 </details>
@@ -112,8 +118,8 @@ Ouvrez ensuite **[http://localhost/](http://localhost/)** (redirection automatiq
 | `MYSQL_USER` | `ianseo` | Utilisateur applicatif MySQL |
 | `MYSQL_PASSWORD` | `ianseo` | Mot de passe applicatif MySQL |
 | `MYSQL_ROOT_PASSWORD` | `ianseo_root` | Mot de passe administrateur MySQL |
-| `IANSEO_MODULES` | `none` | Modules Custom : `none`, `all` ou un nom de module (ex. `GUIDE`) |
-| `IANSEO_MODULES_LANG` | `fr` | Langue de l'installeur de modules (`fr` ou `en`) |
+| `IANSEO_MODULES` | `none` | Modules Custom : `none`, `all` ou une liste séparée par des virgules (ex. `GUIDE,THEME,POULES`) |
+| `IANSEO_MODULES_LANG` | `fr` | Langue des modules (`fr` ou `en`) |
 | `IANSEO_BACKUP_ENABLED` | `1` | Sauvegarde automatique des compétitions en `.ianseo` (`1` = oui, `0` = non) |
 | `IANSEO_BACKUP_DIR` | `./backups` | Dossier hôte monté dans `/backups` (compétitions, historique, archives) |
 | `IANSEO_BACKUP_INTERVAL` | `300` | Intervalle de vérification périodique en secondes (`0` = arrêt/pré-maj/manuel uniquement) |
@@ -145,11 +151,37 @@ Les données et fichiers sont stockés dans les volumes Docker persistants `db_v
 
 ## Modules Custom (`IanseoModules`)
 
-Les modules communautaires [Steph-Krs/IanseoModules](https://github.com/Steph-Krs/IanseoModules#modules-disponibles) sont **désactivés par défaut** (`IANSEO_MODULES=none`).
+Les **18 modules** communautaires [Steph-Krs/IanseoModules](https://github.com/Steph-Krs/IanseoModules#modules-disponibles) sont **désactivés par défaut** (`IANSEO_MODULES=none`).
 
-- Pour les installer au démarrage, renseignez `IANSEO_MODULES=all` (ou un module précis, ex. `GUIDE`) dans `.env`.
-- L'archive du dépôt est téléchargée depuis un commit épinglé, contrôlée par empreinte **SHA-256** et extraite directement (sans exécuter de script distant), tout en préservant les fichiers `module.json` existants.
-- Pour changer votre sélection ultérieurement, modifiez `IANSEO_MODULES` dans `.env` puis lancez `docker compose up -d --wait` (ou utilisez l'onglet **Réglages → Modules tiers** dans l'application de bureau).
+- **Activation à la carte** : renseignez `IANSEO_MODULES=all`, un seul module (`GUIDE`) ou plusieurs modules séparés par des virgules (`GUIDE,THEME,POULES`) dans `.env` — ou activez-les un par un dans l'application de bureau (**Réglages → Modules tiers**).
+- **Intégrité vérifiée** : l'archive du dépôt est téléchargée depuis un commit épinglé, contrôlée par empreinte **SHA-256** et extraite directement (sans exécuter de script distant), tout en préservant les fichiers `module.json` existants.
+- **Nettoyage automatique** : lorsque vous désactivez des modules ou repassez à `IANSEO_MODULES=none`, les dossiers retirés sont supprimés automatiquement de `Modules/Custom/` sans laisser de traces dans le menu d'Ianseo.
+
+<details>
+<summary>Voir les 18 modules disponibles</summary>
+
+| Identifiant | Module | Documentation |
+| --- | --- | --- |
+| `AUTH` | Authentification & inscriptions en ligne | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/AUTH/README_AUTH_FR.md) |
+| `AUTO_SEND` | Envoi automatique & ISK-NG planifié | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/AUTO_SEND/README_AUTO_SEND_FR.md) |
+| `CONTROLE_TXT` | Contrôle du TXT (FFTA) | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/CONTROLE_TXT/README_CONTROLE_TXT_FR.md) |
+| `EXPORT_LISTE` | Export CSV des participants | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/EXPORT_LISTE/README_EXPORT_LISTE.md) |
+| `GFX` | Habillage vidéo (OBS, vMix, CasparCG) | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/GFX/README_GFX_FR.md) |
+| `GUIDE` | Guide interactif intégré | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/GUIDE/README_GUIDE_FR.md) |
+| `LITE_MONITOR` | Moniteur ISK Lite | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/LITE_MONITOR/README_LITE_MONITOR_FR.md) |
+| `OCR` | Lecture des feuilles de marque (OCR) | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/OCR/README_OCR_FR.md) |
+| `POULES` | Poules & vue commentateur | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/POULES/README_POULES_FR.md) |
+| `PRONO` | Pronostics en direct | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/PRONO/README_PRONO.md) |
+| `REPARTITION_EPREUVES` | Répartition des épreuves | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/REPARTITION_EPREUVES/README_REPARTITION_EPREUVES.md) |
+| `SCORECARD_SPLITTER` | Découpage feuilles de marque (PDF/ZIP) | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/SCORECARD_SPLITTER/README_SCORECARD_SPLITTER_FR.md) |
+| `SELEC` | Sélection Équipe de France | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/SELEC/README_SELEC.md) |
+| `SYNCHRO_FFTA` | Passerelle extranet FFTA | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/SYNCHRO_FFTA/README_SYNCHRO_FFTA.md) |
+| `THEME` | Thème & mode sombre Ianseo | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/THEME/README_THEME_FR.md) |
+| `TIRAGE` | Tirage au sort en direct | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/TIRAGE/README_TIRAGE_FR.md) |
+| `TNM` | Trophée National des Mixtes | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/TNM/README_TNM.md) |
+| `TRAINING` | Entraînement & suivi des archers | [README](https://github.com/Steph-Krs/IanseoModules/blob/main/TRAINING/README_TRAINING_FR.md) |
+
+</details>
 
 ---
 
@@ -193,7 +225,7 @@ docker compose exec web ianseo-backup status
 <details>
 <summary>Sauvegarde / restauration complète de la base MySQL (mysqldump)</summary>
 
-Si vous souhaitez également sauvegarder l'intégralité de la base MySQL (incluant les réglages globaux et tables de modules custom) :
+Si vous souhaitez également sauvegarder l'intégralité de la base MySQL (incluant les réglages globaux et tables de modules custom — également disponible sans commande dans **Avancé → Base SQL** de l'application de bureau) :
 
 ```sh
 docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysqldump -u"$MYSQL_USER" --single-transaction --routines --triggers "$MYSQL_DATABASE"' > backup_ianseo.sql
@@ -212,7 +244,7 @@ docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USE
 ## Confidentialité et RGPD
 
 - Toutes vos données (archers, mineurs, licences, photos, feuilles de marque, sauvegardes `.ianseo` et dumps `.sql`) restent **strictement locales** sur votre machine.
-- Sur un ordinateur partagé, veillez à chiffrer le disque (BitLocker, FileVault, LUKS) et à purger en fin de saison les anciennes archives et dumps (`backups/history/`, `backups/archived/`, `pre-reset-*.sql`, `pre-restore-*.sql`) via le bouton **Nettoyer les archives** dans l'onglet **Sauvegardes** de l'application de bureau.
+- Sur un ordinateur partagé, veillez à chiffrer le disque (BitLocker, FileVault, LUKS) et à purger en fin de saison les anciennes archives et dumps (`backups/history/`, `backups/archived/`, `pre-reset-*.sql`, `pre-restore-*.sql`) via le bouton **Nettoyer** dans l'onglet **Sauvegardes** de l'application de bureau.
 
 ---
 
