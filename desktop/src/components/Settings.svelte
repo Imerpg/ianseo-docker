@@ -745,7 +745,7 @@
     {/if}
   {/if}
 
-  <div class="wizard-footer">
+  <div class={["wizard-footer", "settings-footer", isDirty && "settings-footer--dirty"]}>
     <button type="button" class="btn btn-secondary" disabled={!isDirty || busy} onclick={revertDraft}>
       Annuler les modifications
     </button>

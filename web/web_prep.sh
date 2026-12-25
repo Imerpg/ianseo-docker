@@ -555,8 +555,23 @@ doUpdate()
 # ------------------------------------------------------------
 install_modules()
 {
+    local modules_dirs_marker="${CUSTOM_DIR}/.installed_modules_dirs"
+
     if [ "$IANSEO_MODULES" = "none" ]; then
-        notify "INFO" "install_modules" "IANSEO_MODULES=none, skipping"
+        if [ -f "$MODULES_MARKER" ] || [ -f "$modules_dirs_marker" ] || [ -d "$CUSTOM_DIR/_shared" ]; then
+            notify "INFO" "install_modules" "IANSEO_MODULES=none — removing previously installed custom modules"
+            if [ -f "$modules_dirs_marker" ]; then
+                local prev_dir
+                while IFS= read -r prev_dir; do
+                    if [[ "$prev_dir" =~ ^[A-Za-z0-9_]+$ ]] && [ -d "${CUSTOM_DIR}/${prev_dir}" ]; then
+                        rm -rf "${CUSTOM_DIR:?}/${prev_dir}"
+                    fi
+                done < "$modules_dirs_marker"
+            fi
+            rm -rf "${CUSTOM_DIR}/_shared" "$MODULES_MARKER" "$modules_dirs_marker"
+        else
+            notify "INFO" "install_modules" "IANSEO_MODULES=none, skipping"
+        fi
         return 0
     fi
 
@@ -649,6 +664,22 @@ install_modules()
         return 0
     fi
 
+    # Remove previously installed catalog modules that are no longer in `selected`
+    local avail_dir avail_name still_wanted s
+    while IFS= read -r avail_dir; do
+        avail_name="$(basename "$avail_dir")"
+        still_wanted=0
+        for s in "${selected[@]}"; do
+            if [ "$s" = "$avail_name" ]; then
+                still_wanted=1
+                break
+            fi
+        done
+        if [ "$still_wanted" -eq 0 ] && [ -d "${CUSTOM_DIR}/${avail_name}" ]; then
+            rm -rf "${CUSTOM_DIR:?}/${avail_name}"
+        fi
+    done < <(find "$src_dir" -maxdepth 1 -mindepth 1 -type d ! -name '_*' ! -name '.*' ! -name 'tests' | sort)
+
     local copy_targets=()
     if [ -d "${src_dir}/_shared" ]; then
         copy_targets+=("_shared")
@@ -680,6 +711,7 @@ install_modules()
         return 0
     fi
 
+    printf '%s\n' "${selected[@]}" > "$modules_dirs_marker"
     printf '%s\n' "$IANSEO_MODULES" > "$MODULES_MARKER"
     NEEDS_PERMISSIONS=1
     notify "OK" "install_modules" "modules installed (${selected[*]})"

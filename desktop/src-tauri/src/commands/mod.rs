@@ -740,7 +740,7 @@ pub async fn save_env_settings(
 
                 if any_running {
                     let modules_changed = settings.ianseo_modules != current.ianseo_modules;
-                    if web_running && modules_changed && current.ianseo_modules != "none" {
+                    if web_running && (modules_changed || settings.ianseo_modules == "none") {
                         emit_progress(
                             &app,
                             ProgressEvent {

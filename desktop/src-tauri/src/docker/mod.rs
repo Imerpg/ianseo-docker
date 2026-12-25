@@ -1331,6 +1331,7 @@ pub async fn cleanup_custom_modules(
     let mut paths: Vec<String> = vec![
         "/var/www/html/ianseo/Modules/Custom/_shared".to_string(),
         "/var/www/html/ianseo/Modules/Custom/.installed_modules".to_string(),
+        "/var/www/html/ianseo/Modules/Custom/.installed_modules_dirs".to_string(),
     ];
     for module in crate::config::custom_modules_catalog() {
         paths.push(format!("/var/www/html/ianseo/Modules/Custom/{}", module.id));
