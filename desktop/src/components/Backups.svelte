@@ -43,8 +43,14 @@
   const currentList = $derived.by(() => {
     const raw = restoreTab === "history" ? (overview?.history ?? []) : (overview?.archived ?? []);
     const q = search.trim().toLowerCase();
-    if (!q) return raw;
-    return raw.filter((f) => f.fileName.toLowerCase().includes(q));
+    const mapped = raw.map((file) => ({ file, meta: parseSnapshotMeta(file.fileName) }));
+    if (!q) return mapped;
+    return mapped.filter(
+      ({ file, meta }) =>
+        file.fileName.toLowerCase().includes(q) ||
+        meta.code.toLowerCase().includes(q) ||
+        (meta.tag && meta.tag.toLowerCase().includes(q)),
+    );
   });
 
   async function refreshOverview() {
@@ -66,6 +72,27 @@
     if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
     if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
     return `${bytes} o`;
+  }
+
+  function parseSnapshotMeta(rawName: string): { code: string; tag: string | null } {
+    const clean = rawName.replace(/\.ianseo$/i, "");
+    const parts = clean.split("/");
+    const folder = parts.length > 1 ? parts[0] : "";
+    const base = parts[parts.length - 1];
+
+    let tag: string | null = null;
+    if (folder.startsWith("reset_")) tag = "Réinitialisation";
+    else if (folder.startsWith("pre-sql-restore_")) tag = "Avant SQL";
+    else if (base.includes("_pre-update")) tag = "Avant mise à jour";
+    else if (base.includes("_pre-import")) tag = "Avant import";
+    else if (base.includes("_pre-reset")) tag = "Avant réinitialisation";
+    else if (base.includes("_deleted_")) tag = "Supprimée";
+    else if (base.includes("_manual")) tag = "Manuelle";
+    else if (base.includes("_shutdown")) tag = "À l’arrêt";
+
+    const codeMatch = base.match(/^([^_]+)_(?:deleted_)?\d{8}-\d{6}/);
+    const code = codeMatch ? codeMatch[1] : base;
+    return { code, tag };
   }
 
   function syncBadge(state: string): { label: string; cls: string } {
@@ -358,13 +385,18 @@
           <p class="field__hint">Aucune version disponible.</p>
         {:else}
           <div class="file-list">
-            {#each currentList.slice(0, limit) as file}
-              <div class="file-row">
+            {#each currentList.slice(0, limit) as { file, meta }}
+              <div class="file-row" title={file.fileName}>
                 <div style="min-width: 0;">
-                  <div class="mono" style="font-size: 0.8rem; word-break: break-all;">
-                    {file.fileName}
+                  <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                    <strong style="font-size: 0.88rem;">{meta.code}</strong>
+                    {#if meta.tag}
+                      <span class="badge badge--stopped" style="padding: 1px 7px; font-size: 0.72rem;">
+                        {meta.tag}
+                      </span>
+                    {/if}
                   </div>
-                  <div class="field__hint tabular" style="font-size: 0.76rem;">
+                  <div class="field__hint tabular" style="font-size: 0.76rem; margin-top: 2px;">
                     {file.modifiedAt} — {formatSize(file.sizeBytes)}
                   </div>
                 </div>
@@ -372,7 +404,7 @@
                   type="button"
                   class="icon-btn"
                   disabled={isBusy}
-                  aria-label={`Restaurer ${file.fileName}`}
+                  aria-label={`Restaurer ${meta.code} (${file.modifiedAt})`}
                   title="Restaurer cette version"
                   onclick={() => (pendingRestore = { category: restoreTab, fileName: file.fileName })}
                 >

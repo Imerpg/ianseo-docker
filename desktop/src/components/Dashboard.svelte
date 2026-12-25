@@ -90,7 +90,7 @@
       qrLargeSvg = "";
       return;
     }
-    QRCode.toString(url, { type: "svg", width: 112, margin: 1 })
+    QRCode.toString(url, { type: "svg", width: 92, margin: 1 })
       .then((svg) => (qrSvg = svg))
       .catch(() => (qrSvg = ""));
     QRCode.toString(url, { type: "svg", width: 320, margin: 2 })
@@ -343,13 +343,22 @@
           Ianseo n’est ouvert que sur cet ordinateur pour le moment.
         </p>
       {:else if selectedLan}
-        <div class="lan-box">
+        <div style="display: flex; align-items: center; gap: 14px;">
+          {#if qrSvg}
+            <div class="qr-frame" style="padding: 6px;">
+              <div aria-label="QR code Wi-Fi Ianseo">{@html qrSvg}</div>
+            </div>
+          {/if}
+
           <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px;">
+            <p class="field__hint" style="font-size: 0.82rem;">
+              Scannez ce code ou ouvrez l’adresse ci-dessous sur le même Wi-Fi.
+            </p>
             {#if snapshot.lanAddresses.length > 1}
               <select
                 aria-label="Réseau local"
                 class="input"
-                style="padding: 6px 8px; font-size: 0.84rem;"
+                style="padding: 5px 8px; font-size: 0.82rem;"
                 bind:value={selectedLanIndex}
               >
                 {#each snapshot.lanAddresses as addr, idx}
@@ -357,41 +366,19 @@
                 {/each}
               </select>
             {/if}
-
-            <div class="input-row">
-              <input
-                class="input mono"
-                style="padding: 6px 9px; font-size: 0.82rem;"
-                readonly
-                aria-label="Adresse Wi-Fi Ianseo"
-                value={selectedLan.url}
-              />
-              <button
-                type="button"
-                class="icon-btn"
-                aria-label="Copier l’adresse"
-                title={copiedUrl ? "Copié" : "Copier l’adresse"}
-                onclick={() => copyLanUrl(selectedLan.url)}
-              >
-                <Icon name={copiedUrl ? "check" : "copy"} size={16} />
-              </button>
-            </div>
+            {#if qrSvg}
+              <div>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn--sm"
+                  onclick={() => (showQrModal = true)}
+                >
+                  <Icon name="maximize" size={14} />
+                  <span>Agrandir le QR</span>
+                </button>
+              </div>
+            {/if}
           </div>
-
-          {#if qrSvg}
-            <div class="qr-frame">
-              <div aria-label="QR code Wi-Fi Ianseo">{@html qrSvg}</div>
-              <button
-                type="button"
-                class="btn-link"
-                style="padding: 1px 4px; font-size: 0.78rem;"
-                onclick={() => (showQrModal = true)}
-              >
-                <Icon name="maximize" size={13} />
-                <span>Agrandir</span>
-              </button>
-            </div>
-          {/if}
         </div>
       {:else}
         <p class="field__hint">Aucun réseau Wi-Fi détecté pour le moment.</p>
@@ -402,6 +389,25 @@
       <div>
         <button type="button" class="btn btn-secondary btn--sm" onclick={onOpenNetworkSettings}>
           Activer l’accès Wi-Fi
+        </button>
+      </div>
+    {:else if selectedLan}
+      <div class="input-row">
+        <input
+          class="input mono"
+          style="padding: 6px 9px; font-size: 0.8rem;"
+          readonly
+          aria-label="Adresse Wi-Fi Ianseo"
+          value={selectedLan.url}
+        />
+        <button
+          type="button"
+          class="icon-btn"
+          aria-label="Copier l’adresse"
+          title={copiedUrl ? "Copié" : "Copier l’adresse"}
+          onclick={() => copyLanUrl(selectedLan.url)}
+        >
+          <Icon name={copiedUrl ? "check" : "copy"} size={16} />
         </button>
       </div>
     {/if}

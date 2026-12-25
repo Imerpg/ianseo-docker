@@ -471,32 +471,25 @@
       </label>
     </div>
   {:else if section === "modules"}
-    <div class="alert-info" style="margin-bottom: 16px;">
-      Les modules communautaires <strong>IanseoModules</strong> ajoutent des fonctions pratiques
-      (passerelle FFTA, thème sombre, feuilles de marque, guide interactif…). Lors d’un changement
-      ou d’une désactivation, l’application nettoie automatiquement les anciens fichiers avant de
-      redémarrer Ianseo.
-    </div>
-
-    <div class="grid-2" style="margin-bottom: 16px;">
-      <div class="field">
-        <label for="modules-mode">Sélection des modules</label>
+    <div class="grid-2" style="margin-bottom: 14px;">
+      <div class="field" style="margin-bottom: 0;">
+        <label for="modules-mode">Sélection active</label>
         <select id="modules-mode" class="input" bind:value={draft.ianseoModules}>
-          <option value="none">Aucun module complémentaire (défaut)</option>
-          <option value="all">Installer tous les modules disponibles</option>
-          <optgroup label="Un seul module précis">
+          <option value="none">Aucun module (défaut)</option>
+          <option value="all">Tous les modules</option>
+          <optgroup label="Un module précis">
             {#each modulesCatalog as mod}
-              <option value={mod.id}>{mod.label} ({mod.id})</option>
+              <option value={mod.id}>{mod.label}</option>
             {/each}
           </optgroup>
         </select>
       </div>
 
-      <div class="field">
-        <label for="modules-lang">Langue de l’installeur de modules</label>
+      <div class="field" style="margin-bottom: 0;">
+        <label for="modules-lang">Langue des modules</label>
         <select id="modules-lang" class="input" bind:value={draft.ianseoModulesLang}>
-          <option value="fr">Français (fr)</option>
-          <option value="en">Anglais (en)</option>
+          <option value="fr">Français</option>
+          <option value="en">Anglais</option>
         </select>
       </div>
     </div>
@@ -510,26 +503,27 @@
               "module-card--selected",
           ]}
         >
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-            <strong>{mod.label}</strong>
-            <span class="mono" style="font-size: 0.76rem; color: var(--text-muted);">{mod.id}</span>
+          <div>
+            <strong style="font-size: 0.92rem; display: block;">{mod.label}</strong>
+            <p class="field__hint" style="margin-top: 3px; font-size: 0.82rem;">{mod.description}</p>
           </div>
-          <p class="field__hint" style="margin: 4px 0 8px;">{mod.description}</p>
-          <div style="display: flex; justify-content: space-between; align-items: center;">
+          <div class="module-card__footer">
             <button
               type="button"
-              class="btn-link"
-              style="padding-left: 0;"
-              onclick={() => (draft.ianseoModules = mod.id)}
+              class={["btn", draft.ianseoModules === mod.id ? "btn-primary" : "btn-secondary", "btn--sm"]}
+              style="white-space: nowrap;"
+              onclick={() =>
+                (draft.ianseoModules = draft.ianseoModules === mod.id ? "none" : mod.id)}
             >
-              {draft.ianseoModules === mod.id ? "Sélectionné ✓" : "Choisir ce module"}
+              {draft.ianseoModules === mod.id ? "Sélectionné" : "Choisir"}
             </button>
             <button
               type="button"
               class="btn-link"
+              style="white-space: nowrap; font-size: 0.82rem;"
               onclick={() => openExternalUrl(mod.readmeUrl)}
             >
-              Documentation
+              Aide
             </button>
           </div>
         </div>
