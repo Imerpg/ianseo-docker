@@ -67,11 +67,16 @@ pub fn compute_lifecycle_state(
         return StackLifecycleState::DockerUnavailable;
     }
     if let Some(op) = active_op {
-        return match op.kind.as_str() {
-            "build" => StackLifecycleState::Building,
-            "update" => StackLifecycleState::Updating,
-            _ => StackLifecycleState::Starting,
-        };
+        match op.kind.as_str() {
+            "build" => return StackLifecycleState::Building,
+            "update" => return StackLifecycleState::Updating,
+            "backup-export" | "backup-import" | "backup-restore" | "backup-purge"
+            | "sql-export" | "sql-restore" => {
+                // Background data operation: keep reflecting real container health so the
+                // dashboard does not flip a running server back to "Préparation d'Ianseo…".
+            }
+            _ => return StackLifecycleState::Starting,
+        }
     }
 
     let web = services.iter().find(|s| s.service == "web");
@@ -257,6 +262,15 @@ mod tests {
         let healthy = vec![svc("db", "running", "healthy"), svc("web", "running", "healthy")];
         assert_eq!(
             compute_lifecycle_state(true, &ok_docker, None, &healthy, false),
+            StackLifecycleState::Healthy
+        );
+
+        let backup_op = ActiveOperation {
+            kind: "backup-restore".to_string(),
+            label: "Restauration de la sauvegarde".to_string(),
+        };
+        assert_eq!(
+            compute_lifecycle_state(true, &ok_docker, Some(&backup_op), &healthy, false),
             StackLifecycleState::Healthy
         );
 

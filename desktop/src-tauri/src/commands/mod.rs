@@ -1617,7 +1617,7 @@ pub async fn restore_competition_snapshot(
     state: State<'_, AppRuntimeState>,
 ) -> Result<BackupOverview, AppError> {
     let _guard = state
-        .try_begin_operation("backup-restore", "Restauration d'une sauvegarde de compétition")
+        .try_begin_operation("backup-restore", "Restauration de la sauvegarde")
         .await?;
 
     let result: Result<String, AppError> = async {

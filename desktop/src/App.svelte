@@ -148,8 +148,12 @@
     }, 1800);
   }
 
+  let refreshInFlight = false;
+
   function notifyOperationDone(message: string) {
     globalDoneMessage = message;
+    globalProgress = null;
+    refreshSnapshot();
     if (toastAutoHideTimer !== null) window.clearTimeout(toastAutoHideTimer);
     toastAutoHideTimer = window.setTimeout(() => {
       if (snapshot?.activeOperation === null) {
@@ -257,15 +261,21 @@
   }
 
   async function refreshSnapshot() {
+    if (refreshInFlight) return;
+    refreshInFlight = true;
     try {
-      snapshot = await getDashboardSnapshot();
+      const next = await getDashboardSnapshot();
+      snapshot = next;
+      if (next.activeOperation === null) {
+        globalProgress = null;
+      }
       initError = null;
       if (
         !attemptedAutoStartOnBoot &&
-        snapshot.autoStartDockerConsent &&
-        snapshot.docker.dockerFound &&
-        !snapshot.docker.daemonRunning &&
-        snapshot.docker.canLaunchDesktop
+        next.autoStartDockerConsent &&
+        next.docker.dockerFound &&
+        !next.docker.daemonRunning &&
+        next.docker.canLaunchDesktop
       ) {
         attemptedAutoStartOnBoot = true;
         startDockerAndPoll(true);
@@ -274,6 +284,7 @@
       initError = normalizeAppError(e);
     } finally {
       loading = false;
+      refreshInFlight = false;
     }
   }
 
@@ -339,11 +350,16 @@
       runBackgroundAutoUpdateCheck();
     });
 
+    let pollTick = 0;
     const timer = window.setInterval(() => {
-      if (!document.hidden && snapshot && !showWizard && snapshot.activeOperation === null) {
+      if (document.hidden || !snapshot || showWizard) return;
+      pollTick += 1;
+      // Poll every 2.5s while an operation is active so completion is detected promptly,
+      // and every 7.5s when idle.
+      if (snapshot.activeOperation !== null || pollTick % 3 === 0) {
         refreshSnapshot();
       }
-    }, 8000);
+    }, 2500);
 
     return () => {
       window.clearInterval(timer);
@@ -616,6 +632,7 @@
           {:else if activeTab === "backups"}
             <Backups
               {snapshot}
+              onRefresh={refreshSnapshot}
               onOpenLogs={() => openAdvancedSection("logs")}
               onNotifyDone={notifyOperationDone}
             />

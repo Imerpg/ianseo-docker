@@ -21,11 +21,12 @@
 
   interface Props {
     snapshot: DashboardSnapshot;
+    onRefresh: () => Promise<void> | void;
     onOpenLogs: () => void;
     onNotifyDone: (msg: string) => void;
   }
 
-  let { snapshot, onOpenLogs, onNotifyDone }: Props = $props();
+  let { snapshot, onRefresh, onOpenLogs, onNotifyDone }: Props = $props();
 
   let overview = $state<BackupOverview | null>(null);
   let loading = $state(true);
@@ -113,6 +114,7 @@
       error = normalizeAppError(e);
     } finally {
       busy = false;
+      onRefresh();
     }
   }
 
@@ -128,6 +130,7 @@
       error = normalizeAppError(e);
     } finally {
       busy = false;
+      onRefresh();
     }
   }
 
@@ -139,11 +142,12 @@
     try {
       overview = await restoreCompetitionSnapshot(category, fileName);
       pendingRestore = null;
-      onNotifyDone("Version restaurée (copie de sécurité conservée).");
+      onNotifyDone(overview.notice ?? "Version restaurée (copie de sécurité conservée).");
     } catch (e) {
       error = normalizeAppError(e);
     } finally {
       busy = false;
+      onRefresh();
     }
   }
 
@@ -158,6 +162,7 @@
       error = normalizeAppError(e);
     } finally {
       busy = false;
+      onRefresh();
     }
   }
 </script>

@@ -19,9 +19,8 @@
   const titleText = $derived(
     progress?.label ?? activeOperation?.label ?? doneMessage ?? "Opération en cours…",
   );
-  const percent = $derived(
-    isRunning ? (progress?.percent ?? 30) : 100,
-  );
+  const hasDeterminatePercent = $derived(!isRunning || progress !== null);
+  const percent = $derived(isRunning ? (progress?.percent ?? 0) : 100);
 </script>
 
 {#if visible}
@@ -38,7 +37,7 @@
       </div>
 
       <div class="op-toast__controls">
-        {#if isRunning}
+        {#if isRunning && hasDeterminatePercent}
           <span class="mono tabular op-toast__pct">{percent} %</span>
         {/if}
         {#if detailLines.length > 0}
@@ -71,7 +70,11 @@
     </div>
 
     <div class="op-toast__track">
-      <div class="op-toast__fill" style="width: {percent}%;"></div>
+      {#if hasDeterminatePercent}
+        <div class="op-toast__fill" style="width: {percent}%;"></div>
+      {:else}
+        <div class="op-toast__fill op-toast__fill--indeterminate"></div>
+      {/if}
     </div>
 
     {#if expanded && detailLines.length > 0}

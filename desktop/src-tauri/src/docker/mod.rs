@@ -1426,14 +1426,22 @@ pub async fn run_ianseo_backup_cmd(
 
     let mut cmd = Command::new(docker_bin);
     configure_command(&mut cmd);
-    let output = cmd
-        .current_dir(workspace_dir)
-        .args(["compose", "exec", "-T", "web"])
-        .args(&cmd_args)
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
+    cmd.kill_on_drop(true);
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        cmd.current_dir(workspace_dir)
+            .args(["compose", "exec", "-T", "web"])
+            .args(&cmd_args)
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await
+    .map_err(|_| {
+        AppError::workspace(
+            "La commande de sauvegarde/restauration dans Ianseo n'a pas répondu dans le délai imparti (2 min). Vérifiez l'état du serveur ou réessayez.",
+        )
+    })?
+    .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
 
     let stdout = redact_secrets(&String::from_utf8_lossy(&output.stdout), secrets);
     let stderr = redact_secrets(&String::from_utf8_lossy(&output.stderr), secrets);
