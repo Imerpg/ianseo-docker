@@ -1490,11 +1490,24 @@ pub async fn get_backup_overview(
 #[tauri::command]
 pub async fn run_competition_export(
     force: bool,
+    code: Option<String>,
     state: State<'_, AppRuntimeState>,
 ) -> Result<BackupOverview, AppError> {
-    let _guard = state
-        .try_begin_operation("backup-export", "Sauvegarde des compétitions")
-        .await?;
+    let target_code = code
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty());
+
+    if let Some(ref c) = target_code {
+        if c.chars().any(|ch| ch.is_control() || ch == '/' || ch == '\\') {
+            return Err(AppError::validation("Code de compétition invalide."));
+        }
+    }
+
+    let op_label = match &target_code {
+        Some(c) => format!("Sauvegarde de la compétition {c}"),
+        None => "Sauvegarde des compétitions".to_string(),
+    };
+    let _guard = state.try_begin_operation("backup-export", &op_label).await?;
 
     let result: Result<Option<String>, AppError> = async {
         let ws = resolve_workspace_path(&state).await?;
@@ -1502,18 +1515,35 @@ pub async fn run_competition_export(
         let (settings, _) = load_settings_from_workspace(&ws).map_err(AppError::workspace)?;
         let secrets = settings.secret_values();
 
-        let args: Vec<&str> = if force {
+        let base_args: Vec<&str> = if force {
             vec!["export", "--force", "--reason=manual"]
         } else {
             vec!["export", "--reason=manual"]
         };
 
-        let outcome = run_ianseo_backup_cmd(&docker_bin, &ws, &args, &secrets).await?;
+        let outcome = if let Some(ref c) = target_code {
+            let code_arg = format!("--code={c}");
+            let mut targeted_args = base_args.clone();
+            targeted_args.push(&code_arg);
+            match run_ianseo_backup_cmd(&docker_bin, &ws, &targeted_args, &secrets).await {
+                Ok(out) => out,
+                Err(err) if is_unknown_code_option_error(&err) => {
+                    // Backward-compatibility with containers built before `--code=` was added.
+                    run_ianseo_backup_cmd(&docker_bin, &ws, &base_args, &secrets).await?
+                }
+                Err(err) => return Err(err),
+            }
+        } else {
+            run_ianseo_backup_cmd(&docker_bin, &ws, &base_args, &secrets).await?
+        };
+
         let notice = if outcome.lock_busy {
             Some(
                 "Une sauvegarde automatique tourne déjà en arrière-plan. Patientez quelques secondes puis actualisez."
                     .to_string(),
             )
+        } else if let Some(ref c) = target_code {
+            Some(format!("Compétition {c} sauvegardée avec succès."))
         } else {
             Some("Sauvegarde des compétitions terminée avec succès.".to_string())
         };
@@ -1539,6 +1569,16 @@ fn is_unknown_file_option_error(err: &AppError) -> bool {
         .map(|d| {
             let lower = d.to_ascii_lowercase();
             lower.contains("unknown option") && lower.contains("--file=")
+        })
+        .unwrap_or(false)
+}
+
+fn is_unknown_code_option_error(err: &AppError) -> bool {
+    err.technical_details
+        .as_deref()
+        .map(|d| {
+            let lower = d.to_ascii_lowercase();
+            lower.contains("unknown option") && lower.contains("--code=")
         })
         .unwrap_or(false)
 }
@@ -2775,8 +2815,8 @@ pub async fn open_workspace_folder(
 #[cfg(test)]
 mod tests {
     use super::{
-        effective_updater_pubkey, is_unknown_file_option_error, normalize_reset_confirmation,
-        validate_external_url,
+        effective_updater_pubkey, is_unknown_code_option_error, is_unknown_file_option_error,
+        normalize_reset_confirmation, validate_external_url,
     };
     use crate::errors::classify_docker_error;
 
@@ -2829,5 +2869,24 @@ mod tests {
             &[],
         );
         assert!(!is_unknown_file_option_error(&other));
+    }
+
+    #[test]
+    fn detects_legacy_container_unknown_code_option_error() {
+        let legacy = classify_docker_error(
+            "2026-12-25T09:30:32Z [ERROR] ianseo_backup: unknown option: --code=CLUB2026",
+            None,
+            None,
+            &[],
+        );
+        assert!(is_unknown_code_option_error(&legacy));
+
+        let other = classify_docker_error(
+            "2026-12-25T09:30:32Z [ERROR] database unreachable",
+            None,
+            None,
+            &[],
+        );
+        assert!(!is_unknown_code_option_error(&other));
     }
 }

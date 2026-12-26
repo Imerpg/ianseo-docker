@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import {
     getBackupOverview,
     importCompetitionFile,
@@ -8,12 +8,14 @@
     purgeArchivedBackups,
     restoreCompetitionSnapshot,
     runCompetitionExport,
+    saveEnvSettings,
   } from "../lib/api";
   import {
     normalizeAppError,
     type AppError,
     type BackupOverview,
     type DashboardSnapshot,
+    type LocalBackupFile,
   } from "../lib/types";
   import ErrorCard from "./ErrorCard.svelte";
   import Icon from "./Icon.svelte";
@@ -21,43 +23,468 @@
 
   interface Props {
     snapshot: DashboardSnapshot;
+    onUpdated: (next: DashboardSnapshot) => void;
     onRefresh: () => Promise<void> | void;
     onOpenLogs: () => void;
     onNotifyDone: (msg: string) => void;
   }
 
-  let { snapshot, onRefresh, onOpenLogs, onNotifyDone }: Props = $props();
+  let { snapshot, onUpdated, onRefresh, onOpenLogs, onNotifyDone }: Props = $props();
+
+  type CompetitionFilter = "all" | "active" | "unsaved" | "deleted";
+  type IntervalUnit = "min" | "sec";
+
+  interface SnapshotItem {
+    file: LocalBackupFile;
+    category: "history" | "archived";
+    code: string;
+    tag: string;
+    tagCls: string;
+    date: Date | null;
+    dateLabel: string;
+    sortKey: number;
+  }
+
+  interface CompetitionEntry {
+    code: string;
+    state: string;
+    sizeDisplay: string | null;
+    modifiedLabel: string | null;
+    snapshots: SnapshotItem[];
+    isDeleted: boolean;
+    needsSave: boolean;
+  }
+
+  const INTERVAL_PRESETS: { label: string; seconds: number }[] = [
+    { label: "1 min", seconds: 60 },
+    { label: "2 min", seconds: 120 },
+    { label: "5 min", seconds: 300 },
+    { label: "10 min", seconds: 600 },
+    { label: "15 min", seconds: 900 },
+    { label: "30 min", seconds: 1800 },
+    { label: "À l’arrêt seul", seconds: 0 },
+  ];
 
   let overview = $state<BackupOverview | null>(null);
   let loading = $state(true);
   let busy = $state(false);
+  let savingCode = $state<string | null>(null);
+  let savingSchedule = $state(false);
   let error = $state<AppError | null>(null);
 
-  let restoreTab = $state<"history" | "archived">("history");
+  let filter = $state<CompetitionFilter>("all");
   let search = $state("");
-  let limit = $state(12);
+  let expandedCodes = $state<string[]>([]);
+  let snapshotLimits = $state<Record<string, number>>({});
   let pendingRestore = $state<{
+    code: string;
     category: "history" | "archived";
     fileName: string;
     label: string;
   } | null>(null);
   let confirmPurge = $state(false);
 
-  const isBusy = $derived(busy || snapshot.activeOperation !== null);
+  // Backup schedule panel draft synced with snapshot.settings
+  let backupEnabled = $state(untrack(() => snapshot.settings.ianseoBackupEnabled));
+  let backupIntervalSec = $state(untrack(() => snapshot.settings.ianseoBackupInterval));
+  let backupKeep = $state(untrack(() => snapshot.settings.ianseoBackupKeep));
+  let intervalUnit = $state<IntervalUnit>(
+    untrack(() =>
+      snapshot.settings.ianseoBackupInterval > 0 &&
+      snapshot.settings.ianseoBackupInterval % 60 !== 0
+        ? "sec"
+        : "min",
+    ),
+  );
+  let lastSyncedScheduleKey = $state(
+    untrack(() =>
+      JSON.stringify([
+        snapshot.settings.ianseoBackupEnabled,
+        snapshot.settings.ianseoBackupInterval,
+        snapshot.settings.ianseoBackupKeep,
+      ]),
+    ),
+  );
 
-  const currentList = $derived.by(() => {
-    const raw = restoreTab === "history" ? (overview?.history ?? []) : (overview?.archived ?? []);
-    const q = search.trim().toLowerCase();
-    const mapped = raw.map((file) => ({ file, meta: parseSnapshotMeta(file) }));
-    if (!q) return mapped;
-    return mapped.filter(
-      ({ file, meta }) =>
-        file.fileName.toLowerCase().includes(q) ||
-        meta.code.toLowerCase().includes(q) ||
-        meta.dateLabel.toLowerCase().includes(q) ||
-        (meta.tag && meta.tag.toLowerCase().includes(q)),
-    );
+  const stackRunning = $derived(snapshot.services.some((s) => s.state === "running"));
+  const isBusy = $derived(busy || savingSchedule || snapshot.activeOperation !== null);
+
+  const scheduleDirty = $derived(
+    backupEnabled !== snapshot.settings.ianseoBackupEnabled ||
+      Math.max(0, Math.round(backupIntervalSec || 0)) !== snapshot.settings.ianseoBackupInterval ||
+      Math.max(0, Math.round(backupKeep || 0)) !== snapshot.settings.ianseoBackupKeep,
+  );
+
+  $effect(() => {
+    const incomingKey = JSON.stringify([
+      snapshot.settings.ianseoBackupEnabled,
+      snapshot.settings.ianseoBackupInterval,
+      snapshot.settings.ianseoBackupKeep,
+    ]);
+    if (incomingKey !== lastSyncedScheduleKey) {
+      if (!scheduleDirty) {
+        backupEnabled = snapshot.settings.ianseoBackupEnabled;
+        backupIntervalSec = snapshot.settings.ianseoBackupInterval;
+        backupKeep = snapshot.settings.ianseoBackupKeep;
+        intervalUnit =
+          snapshot.settings.ianseoBackupInterval > 0 &&
+          snapshot.settings.ianseoBackupInterval % 60 !== 0
+            ? "sec"
+            : "min";
+      }
+      lastSyncedScheduleKey = incomingKey;
+    }
   });
+
+  function formatSize(bytes: number): string {
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
+    return `${bytes} o`;
+  }
+
+  function formatDurationLabel(enabled: boolean, seconds: number): string {
+    if (!enabled) return "Désactivée";
+    if (seconds <= 0) return "À l’arrêt uniquement";
+    if (seconds < 60) return `Toutes les ${seconds} s`;
+    if (seconds % 3600 === 0) {
+      const h = seconds / 3600;
+      return h === 1 ? "Toutes les heures" : `Toutes les ${h} h`;
+    }
+    if (seconds % 60 === 0) {
+      const m = seconds / 60;
+      return m === 1 ? "Toutes les minutes" : `Toutes les ${m} min`;
+    }
+    const m = Math.floor(seconds / 60);
+    const s = seconds % 60;
+    return `Toutes les ${m} min ${s} s`;
+  }
+
+  function parseTimestampFromName(rawName: string, fallbackModifiedAt: string): Date | null {
+    const tsMatch = rawName.match(/(?:_|^)(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
+    if (tsMatch) {
+      const [, y, m, d, hh, mm, ss] = tsMatch;
+      const parsed = new Date(Date.UTC(+y, +m - 1, +d, +hh, +mm, +ss));
+      if (!Number.isNaN(parsed.getTime())) return parsed;
+    }
+    const modMatch = fallbackModifiedAt.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})/);
+    if (modMatch) {
+      const [, y, m, d, hh, mm] = modMatch;
+      const parsed = new Date(Date.UTC(+y, +m - 1, +d, +hh, +mm, 0));
+      if (!Number.isNaN(parsed.getTime())) return parsed;
+    }
+    return null;
+  }
+
+  function formatDateDisplay(date: Date | null, fallback: string, withSeconds = false): string {
+    if (!date || Number.isNaN(date.getTime())) return fallback;
+    const sameYear = date.getFullYear() === new Date().getFullYear();
+    const dayPart = new Intl.DateTimeFormat("fr-FR", {
+      day: "numeric",
+      month: "short",
+      ...(sameYear ? {} : { year: "numeric" }),
+    }).format(date);
+    const timePart = new Intl.DateTimeFormat("fr-FR", {
+      hour: "2-digit",
+      minute: "2-digit",
+      ...(withSeconds ? { second: "2-digit" } : {}),
+    }).format(date);
+    return `${dayPart} à ${timePart}`;
+  }
+
+  function extractCompetitionCode(fileName: string): string {
+    const clean = fileName.replace(/\.ianseo$/i, "");
+    const parts = clean.split("/");
+    const base = parts[parts.length - 1];
+
+    const deletedIdx = base.indexOf("_deleted_");
+    if (deletedIdx > 0) {
+      return base.slice(0, deletedIdx);
+    }
+    const tsMatch = base.match(/^(.+?)_\d{8}-\d{6}/);
+    if (tsMatch && tsMatch[1]) {
+      return tsMatch[1];
+    }
+    return base;
+  }
+
+  function parseSnapshotItem(file: LocalBackupFile, category: "history" | "archived"): SnapshotItem {
+    const clean = file.fileName.replace(/\.ianseo$/i, "");
+    const parts = clean.split("/");
+    const base = parts[parts.length - 1];
+    const code = extractCompetitionCode(file.fileName);
+    const date = parseTimestampFromName(file.fileName, file.modifiedAt);
+    const dateLabel = formatDateDisplay(date, file.modifiedAt, false);
+
+    let tag = "Auto";
+    let tagCls = "badge--stopped";
+
+    if (category === "archived") {
+      if (file.fileName.startsWith("reset_")) {
+        tag = "Avant réinit.";
+        tagCls = "badge--info";
+      } else if (file.fileName.startsWith("pre-sql-restore_")) {
+        tag = "Avant SQL";
+        tagCls = "badge--info";
+      } else {
+        tag = "Suppression";
+        tagCls = "badge--error";
+      }
+    } else if (base.includes("_manual")) {
+      tag = "Manuelle";
+      tagCls = "badge--healthy";
+    } else if (base.includes("_pre-restore")) {
+      tag = "Avant restauration";
+      tagCls = "badge--info";
+    } else if (base.includes("_pre-import")) {
+      tag = "Avant import";
+      tagCls = "badge--info";
+    } else if (base.includes("_shutdown")) {
+      tag = "Arrêt";
+      tagCls = "badge--info";
+    } else if (base.includes("_replaced")) {
+      tag = "Remplacée";
+      tagCls = "badge--stopped";
+    }
+
+    return {
+      file,
+      category,
+      code,
+      tag,
+      tagCls,
+      date,
+      dateLabel,
+      sortKey: date ? date.getTime() : 0,
+    };
+  }
+
+  function syncBadge(state: string): { label: string; cls: string } {
+    switch (state) {
+      case "in-sync":
+        return { label: "Enregistrée", cls: "badge--healthy" };
+      case "db-only":
+        return { label: "Non enregistrée", cls: "badge--busy" };
+      case "db-modified":
+        return { label: "Modifiée", cls: "badge--busy" };
+      case "file-modified":
+      case "pending-import":
+        return { label: "À importer", cls: "badge--info" };
+      case "offline-local":
+        return { label: "Fichier local", cls: "badge--stopped" };
+      case "deleted":
+        return { label: "Supprimée", cls: "badge--error" };
+      default:
+        return { label: state, cls: "badge--stopped" };
+    }
+  }
+
+  function stateSortRank(state: string): number {
+    if (state === "db-only" || state === "db-modified") return 0;
+    if (state === "pending-import" || state === "file-modified") return 1;
+    if (state === "in-sync" || state === "offline-local") return 2;
+    return 3;
+  }
+
+  const allCompetitions = $derived.by((): CompetitionEntry[] => {
+    if (!overview) return [];
+
+    const map = new Map<string, CompetitionEntry>();
+    const localByCode = new Map<string, LocalBackupFile>();
+
+    for (const file of overview.competitions) {
+      const code = file.fileName.replace(/\.ianseo$/i, "");
+      localByCode.set(code, file);
+    }
+
+    // 1. Live competitions from running Ianseo container (authoritative state)
+    if (overview.liveStatus && overview.liveStatus.competitions.length > 0) {
+      for (const row of overview.liveStatus.competitions) {
+        const localFile = localByCode.get(row.code);
+        const rawSize = row.sizeDisplay && row.sizeDisplay !== "-" ? row.sizeDisplay : null;
+        const sizeDisplay =
+          rawSize ?? (localFile ? formatSize(localFile.sizeBytes) : null);
+        const modifiedDate = localFile
+          ? parseTimestampFromName(localFile.fileName, localFile.modifiedAt)
+          : null;
+        const modifiedLabel = localFile
+          ? formatDateDisplay(modifiedDate, localFile.modifiedAt, false)
+          : null;
+        const needsSave = row.state === "db-only" || row.state === "db-modified";
+
+        map.set(row.code, {
+          code: row.code,
+          state: row.state,
+          sizeDisplay,
+          modifiedLabel,
+          snapshots: [],
+          isDeleted: false,
+          needsSave,
+        });
+      }
+    } else {
+      // 2. Container stopped or no live status: show local .ianseo files with neutral badge
+      for (const [code, localFile] of localByCode.entries()) {
+        const modifiedDate = parseTimestampFromName(localFile.fileName, localFile.modifiedAt);
+        map.set(code, {
+          code,
+          state: "offline-local",
+          sizeDisplay: formatSize(localFile.sizeBytes),
+          modifiedLabel: formatDateDisplay(modifiedDate, localFile.modifiedAt, false),
+          snapshots: [],
+          isDeleted: false,
+          needsSave: false,
+        });
+      }
+    }
+
+    // 3. Attach all history & archived snapshots to their competition
+    const allSnapshots: SnapshotItem[] = [
+      ...overview.history.map((f) => parseSnapshotItem(f, "history")),
+      ...overview.archived.map((f) => parseSnapshotItem(f, "archived")),
+    ];
+
+    for (const snap of allSnapshots) {
+      let entry = map.get(snap.code);
+      if (!entry) {
+        entry = {
+          code: snap.code,
+          state: "deleted",
+          sizeDisplay: formatSize(snap.file.sizeBytes),
+          modifiedLabel: snap.dateLabel,
+          snapshots: [],
+          isDeleted: true,
+          needsSave: false,
+        };
+        map.set(snap.code, entry);
+      }
+      entry.snapshots.push(snap);
+    }
+
+    // Sort snapshots newest first & add seconds whenever two snapshots share the same minute
+    const entries = Array.from(map.values());
+    for (const entry of entries) {
+      entry.snapshots.sort(
+        (a, b) => b.sortKey - a.sortKey || a.file.fileName.localeCompare(b.file.fileName),
+      );
+      const minuteCounts = new Map<string, number>();
+      for (const s of entry.snapshots) {
+        minuteCounts.set(s.dateLabel, (minuteCounts.get(s.dateLabel) ?? 0) + 1);
+      }
+      for (const s of entry.snapshots) {
+        if ((minuteCounts.get(s.dateLabel) ?? 0) > 1 && s.date) {
+          s.dateLabel = formatDateDisplay(s.date, s.file.modifiedAt, true);
+        }
+      }
+      if (entry.isDeleted && entry.snapshots.length > 0) {
+        entry.modifiedLabel = entry.snapshots[0].dateLabel;
+        entry.sizeDisplay = formatSize(entry.snapshots[0].file.sizeBytes);
+      }
+    }
+
+    entries.sort(
+      (a, b) => stateSortRank(a.state) - stateSortRank(b.state) || a.code.localeCompare(b.code),
+    );
+    return entries;
+  });
+
+  const counts = $derived({
+    all: allCompetitions.length,
+    active: allCompetitions.filter((c) => !c.isDeleted).length,
+    unsaved: allCompetitions.filter((c) => c.needsSave).length,
+    deleted: allCompetitions.filter((c) => c.isDeleted).length,
+  });
+
+  const visibleCompetitions = $derived.by(() => {
+    const q = search.trim().toLowerCase();
+    return allCompetitions.filter((comp) => {
+      if (filter === "active" && comp.isDeleted) return false;
+      if (filter === "unsaved" && !comp.needsSave) return false;
+      if (filter === "deleted" && !comp.isDeleted) return false;
+      if (!q) return true;
+      return (
+        comp.code.toLowerCase().includes(q) ||
+        syncBadge(comp.state).label.toLowerCase().includes(q) ||
+        comp.snapshots.some(
+          (s) =>
+            s.dateLabel.toLowerCase().includes(q) ||
+            s.tag.toLowerCase().includes(q) ||
+            s.file.fileName.toLowerCase().includes(q),
+        )
+      );
+    });
+  });
+
+  const currentScheduleSummary = $derived(
+    formatDurationLabel(
+      snapshot.settings.ianseoBackupEnabled,
+      snapshot.settings.ianseoBackupInterval,
+    ),
+  );
+
+  const customIntervalDisplay = $derived(
+    intervalUnit === "min"
+      ? Math.round((backupIntervalSec / 60) * 10) / 10
+      : Math.max(0, Math.round(backupIntervalSec)),
+  );
+
+  function setIntervalPreset(seconds: number) {
+    backupIntervalSec = seconds;
+    if (seconds === 0 || seconds % 60 === 0) {
+      intervalUnit = "min";
+    } else {
+      intervalUnit = "sec";
+    }
+  }
+
+  function handleCustomIntervalInput(event: Event) {
+    const raw = Number((event.currentTarget as HTMLInputElement).value);
+    if (!Number.isFinite(raw) || raw < 0) {
+      backupIntervalSec = 0;
+      return;
+    }
+    backupIntervalSec = intervalUnit === "min" ? Math.round(raw * 60) : Math.round(raw);
+  }
+
+  function handleUnitChange(event: Event) {
+    const nextUnit = (event.currentTarget as HTMLSelectElement).value as IntervalUnit;
+    intervalUnit = nextUnit;
+  }
+
+  function revertSchedule() {
+    backupEnabled = snapshot.settings.ianseoBackupEnabled;
+    backupIntervalSec = snapshot.settings.ianseoBackupInterval;
+    backupKeep = snapshot.settings.ianseoBackupKeep;
+    intervalUnit =
+      snapshot.settings.ianseoBackupInterval > 0 &&
+      snapshot.settings.ianseoBackupInterval % 60 !== 0
+        ? "sec"
+        : "min";
+    error = null;
+  }
+
+  function isExpanded(code: string): boolean {
+    return expandedCodes.includes(code);
+  }
+
+  function toggleExpand(code: string) {
+    if (expandedCodes.includes(code)) {
+      expandedCodes = expandedCodes.filter((c) => c !== code);
+      if (pendingRestore?.code === code) pendingRestore = null;
+    } else {
+      expandedCodes = [...expandedCodes, code];
+    }
+  }
+
+  function snapshotLimitFor(code: string): number {
+    return snapshotLimits[code] ?? 8;
+  }
+
+  function showMoreSnapshots(code: string) {
+    snapshotLimits = {
+      ...snapshotLimits,
+      [code]: snapshotLimitFor(code) + 12,
+    };
+  }
 
   async function refreshOverview() {
     error = null;
@@ -74,78 +501,21 @@
     refreshOverview();
   });
 
-  function formatSize(bytes: number): string {
-    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
-    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
-    return `${bytes} o`;
-  }
-
-  function formatSnapshotDate(rawName: string, fallbackModifiedAt: string): string {
-    let date: Date | null = null;
-    const tsMatch = rawName.match(/(?:_|^)(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
-    if (tsMatch) {
-      const [, y, m, d, hh, mm, ss] = tsMatch;
-      date = new Date(Date.UTC(+y, +m - 1, +d, +hh, +mm, +ss));
-    } else {
-      const modMatch = fallbackModifiedAt.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})/);
-      if (modMatch) {
-        const [, y, m, d, hh, mm] = modMatch;
-        date = new Date(Date.UTC(+y, +m - 1, +d, +hh, +mm, 0));
-      }
-    }
-
-    if (!date || Number.isNaN(date.getTime())) {
-      return fallbackModifiedAt;
-    }
-
-    const sameYear = date.getFullYear() === new Date().getFullYear();
-    const dayPart = new Intl.DateTimeFormat("fr-FR", {
-      day: "numeric",
-      month: "short",
-      ...(sameYear ? {} : { year: "numeric" }),
-    }).format(date);
-    const timePart = new Intl.DateTimeFormat("fr-FR", {
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(date);
-    return `${dayPart} à ${timePart}`;
-  }
-
-  function parseSnapshotMeta(file: {
-    fileName: string;
-    modifiedAt: string;
-    category: string;
-  }): { code: string; tag: string | null; isManual: boolean; dateLabel: string } {
-    const clean = file.fileName.replace(/\.ianseo$/i, "");
-    const parts = clean.split("/");
-    const base = parts[parts.length - 1];
-
-    const isManual = base.includes("_manual");
-    const tag = file.category === "archived" ? null : isManual ? "Manuelle" : "Auto";
-
-    const codeMatch = base.match(/^([^_]+)_(?:deleted_)?\d{8}-\d{6}/);
-    const code = codeMatch ? codeMatch[1] : base;
-    const dateLabel = formatSnapshotDate(file.fileName, file.modifiedAt);
-    return { code, tag, isManual, dateLabel };
-  }
-
-  function syncBadge(state: string): { label: string; cls: string } {
-    if (state === "in-sync") return { label: "À jour", cls: "badge--healthy" };
-    if (state === "db-modified" || state === "db-only") return { label: "À sauvegarder", cls: "badge--busy" };
-    if (state === "file-modified" || state === "pending-import") return { label: "À importer", cls: "badge--busy" };
-    return { label: state, cls: "badge--stopped" };
-  }
-
-  async function handleExport() {
+  async function handleExport(code?: string) {
     busy = true;
+    savingCode = code ?? "__all__";
     error = null;
     try {
-      overview = await runCompetitionExport(false);
-      onNotifyDone("Compétitions sauvegardées.");
+      overview = await runCompetitionExport(false, code);
+      onNotifyDone(
+        overview.notice ??
+          (code ? `Compétition ${code} sauvegardée.` : "Compétitions sauvegardées."),
+      );
     } catch (e) {
       error = normalizeAppError(e);
     } finally {
       busy = false;
+      savingCode = null;
       onRefresh();
     }
   }
@@ -157,7 +527,7 @@
     error = null;
     try {
       overview = await importCompetitionFile(picked);
-      onNotifyDone("Compétition importée dans Ianseo.");
+      onNotifyDone(overview.notice ?? "Compétition importée dans Ianseo.");
     } catch (e) {
       error = normalizeAppError(e);
     } finally {
@@ -197,15 +567,49 @@
       onRefresh();
     }
   }
+
+  async function handleSaveSchedule(applyNow: boolean) {
+    savingSchedule = true;
+    error = null;
+    try {
+      const nextSettings = {
+        ...snapshot.settings,
+        ianseoBackupEnabled: backupEnabled,
+        ianseoBackupInterval: Math.max(0, Math.round(backupIntervalSec || 0)),
+        ianseoBackupKeep: Math.max(0, Math.min(200, Math.round(backupKeep || 0))),
+      };
+      const next = await saveEnvSettings(nextSettings, applyNow);
+      backupEnabled = next.settings.ianseoBackupEnabled;
+      backupIntervalSec = next.settings.ianseoBackupInterval;
+      backupKeep = next.settings.ianseoBackupKeep;
+      lastSyncedScheduleKey = JSON.stringify([
+        next.settings.ianseoBackupEnabled,
+        next.settings.ianseoBackupInterval,
+        next.settings.ianseoBackupKeep,
+      ]);
+      onUpdated(next);
+      onNotifyDone(
+        applyNow && stackRunning
+          ? "Fréquence de sauvegarde enregistrée et appliquée."
+          : "Fréquence de sauvegarde enregistrée.",
+      );
+    } catch (e) {
+      error = normalizeAppError(e);
+    } finally {
+      savingSchedule = false;
+    }
+  }
 </script>
 
 <!-- En-tête compact + actions principales -->
 <section class="card">
-  <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+  <div
+    style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;"
+  >
     <div class="title-row">
       <h1 style="font-size: 1.35rem;">Sauvegardes</h1>
       <InfoTip
-        text="Vos compétitions sont enregistrées automatiquement toutes les 5 minutes dans votre dossier local. Pour les sauvegardes complètes de base de données (.sql), rendez-vous dans Avancé."
+        text={`Sauvegarde automatique : ${currentScheduleSummary.toLowerCase()}. Cliquez sur une compétition pour déplier ses anciennes versions et la restaurer. Pour une sauvegarde SQL complète, rendez-vous dans Avancé.`}
       />
     </div>
 
@@ -214,10 +618,18 @@
         type="button"
         class="btn btn-primary btn--sm"
         disabled={isBusy || !overview?.containerRunning}
-        onclick={handleExport}
+        onclick={() => handleExport()}
       >
         <Icon name="download" size={15} />
-        <span>Sauvegarder</span>
+        <span>
+          {#if savingCode === "__all__"}
+            Sauvegarde…
+          {:else if counts.unsaved > 0}
+            Tout sauvegarder ({counts.unsaved})
+          {:else}
+            Sauvegarder
+          {/if}
+        </span>
       </button>
 
       <button
@@ -262,217 +674,445 @@
   </div>
 {/if}
 
-{#if loading}
-  <div class="card stack-gap">
-    <p class="field__hint">Chargement…</p>
-  </div>
-{:else if overview}
-  <div class="grid-2 stack-gap">
-    <!-- Colonne 1 : Compétitions actives -->
-    <section class="card card--equal">
-      <div>
-        <div class="title-row" style="margin-bottom: 12px;">
-          <h2 style="font-size: 1.05rem;">Compétitions actuelles</h2>
-          <InfoTip text="Liste des compétitions présentes dans Ianseo et leur état de sauvegarde sur cet ordinateur." />
-        </div>
+<!-- Liste unifiée par compétition (dépliable pour voir les sauvegardes) -->
+<section class="card stack-gap">
+  <div class="comp-toolbar">
+    <div class="title-row">
+      <h2 style="font-size: 1.05rem;">Compétitions</h2>
+      <InfoTip
+        text="Chaque compétition affiche son état d’enregistrement. Dépliez une ligne pour parcourir ses anciennes sauvegardes et revenir en arrière sans toucher aux autres compétitions."
+      />
+    </div>
 
-        {#if overview.liveStatus && overview.liveStatus.competitions.length > 0}
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Compétition</th>
-                  <th>État</th>
-                  <th>Taille</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each overview.liveStatus.competitions as row}
-                  <tr>
-                    <td class="mono"><strong>{row.code}</strong></td>
-                    <td>
-                      <span class={["badge", syncBadge(row.state).cls]}>
-                        <span class="badge__dot"></span>
-                        {syncBadge(row.state).label}
-                      </span>
-                    </td>
-                    <td class="tabular">{row.sizeDisplay}</td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        {:else if overview.competitions.length > 0}
-          <div class="file-list">
-            {#each overview.competitions as file}
-              <div class="file-row">
-                <strong class="mono">{file.fileName.replace(/\.ianseo$/i, "")}</strong>
-                <span class="field__hint tabular">{formatSize(file.sizeBytes)}</span>
-              </div>
-            {/each}
-          </div>
-        {:else}
-          <p class="field__hint">Aucune compétition pour le moment.</p>
-        {/if}
-      </div>
-
-      <!-- Nettoyage RGPD discret en pied de carte -->
-      <div style="padding-top: 10px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-        <div class="title-row">
-          <span class="field__hint">Fin de saison</span>
-          <InfoTip
-            text="Supprime les anciennes copies et archives (données d’archers et photos) sans toucher aux compétitions en cours."
-          />
-        </div>
-        <button
-          type="button"
-          class="btn btn-danger-outline btn--sm"
-          disabled={isBusy}
-          onclick={() => (confirmPurge = !confirmPurge)}
-        >
-          <Icon name="trash" size={14} />
-          <span>Nettoyer</span>
-        </button>
-      </div>
-
-      {#if confirmPurge}
-        <div class="confirm-drawer confirm-drawer--danger" style="margin: 0;">
-          <p style="font-size: 0.85rem; margin-bottom: 8px;">
-            Supprimer définitivement l’historique et les archives ? Les compétitions actuelles restent intactes.
-          </p>
-          <div class="actions-row">
-            <button type="button" class="btn btn-danger btn--sm" disabled={isBusy} onclick={executePurge}>
-              Confirmer
-            </button>
-            <button type="button" class="btn btn-secondary btn--sm" disabled={isBusy} onclick={() => (confirmPurge = false)}>
-              Annuler
-            </button>
-          </div>
-        </div>
-      {/if}
-    </section>
-
-    <!-- Colonne 2 : Revenir à une ancienne version -->
-    <section class="card card--equal">
-      <div>
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;">
-          <div class="title-row">
-            <h2 style="font-size: 1.05rem;">Anciennes versions</h2>
-            <InfoTip
-              align="right"
-              text="Permet de revenir en arrière sur une seule compétition sans toucher aux autres. Une copie de sécurité de l’état actuel est toujours enregistrée avant."
-            />
-          </div>
-
-          <div class="filter-group" role="tablist" aria-label="Source des sauvegardes">
+    {#if overview && counts.all > 0}
+      <div class="comp-toolbar__controls">
+        {#if counts.deleted > 0 || counts.unsaved > 0}
+          <div class="filter-group" role="tablist" aria-label="Filtrer les compétitions">
             <button
               type="button"
               role="tab"
-              aria-selected={restoreTab === "history"}
-              class={["filter-pill", restoreTab === "history" && "filter-pill--active"]}
-              onclick={() => {
-                restoreTab = "history";
-                limit = 12;
-              }}
+              aria-selected={filter === "all"}
+              class={["filter-pill", filter === "all" && "filter-pill--active"]}
+              onclick={() => (filter = "all")}
             >
-              Historique ({overview.history.length})
+              Toutes ({counts.all})
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={restoreTab === "archived"}
-              class={["filter-pill", restoreTab === "archived" && "filter-pill--active"]}
-              onclick={() => {
-                restoreTab = "archived";
-                limit = 12;
-              }}
-            >
-              Supprimées ({overview.archived.length})
-            </button>
-          </div>
-        </div>
-
-        {#if pendingRestore}
-          <div class="confirm-drawer" style="margin-top: 0;">
-            <p style="font-size: 0.85rem; margin-bottom: 8px;">
-              Restaurer <strong>{pendingRestore.label}</strong> ?
-            </p>
-            <div class="actions-row">
-              <button type="button" class="btn btn-primary btn--sm" disabled={isBusy} onclick={executeRestore}>
-                Confirmer
+            {#if counts.deleted > 0}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter === "active"}
+                class={["filter-pill", filter === "active" && "filter-pill--active"]}
+                onclick={() => (filter = "active")}
+              >
+                Actives ({counts.active})
               </button>
-              <button type="button" class="btn btn-secondary btn--sm" disabled={isBusy} onclick={() => (pendingRestore = null)}>
-                Annuler
+            {/if}
+            {#if counts.unsaved > 0}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter === "unsaved"}
+                class={["filter-pill", filter === "unsaved" && "filter-pill--active"]}
+                onclick={() => (filter = "unsaved")}
+              >
+                À sauvegarder ({counts.unsaved})
               </button>
-            </div>
+            {/if}
+            {#if counts.deleted > 0}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter === "deleted"}
+                class={["filter-pill", filter === "deleted" && "filter-pill--active"]}
+                onclick={() => (filter = "deleted")}
+              >
+                Supprimées ({counts.deleted})
+              </button>
+            {/if}
           </div>
         {/if}
 
-        {#if (restoreTab === "history" ? overview.history.length : overview.archived.length) > 5}
+        {#if counts.all > 3}
           <input
             type="search"
-            class="input"
-            style="margin-bottom: 8px; padding: 6px 10px; font-size: 0.84rem;"
-            aria-label="Rechercher une version"
+            class="input comp-search"
+            aria-label="Rechercher une compétition"
             placeholder="Filtrer par nom ou date…"
             bind:value={search}
           />
         {/if}
+      </div>
+    {/if}
+  </div>
 
-        {#if currentList.length === 0}
-          <p class="field__hint">Aucune version disponible.</p>
-        {:else}
-          <div class="file-list">
-            {#each currentList.slice(0, limit) as { file, meta }}
-              <div class="file-row" title={file.fileName}>
-                <div style="min-width: 0;">
-                  <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                    <strong style="font-size: 0.88rem;">{meta.code}</strong>
-                    {#if meta.tag}
-                      <span
-                        class={["badge", meta.isManual ? "badge--healthy" : "badge--stopped"]}
-                        style="padding: 1px 7px; font-size: 0.72rem;"
-                      >
-                        {meta.tag}
-                      </span>
-                    {/if}
-                  </div>
-                  <div class="field__hint tabular" style="font-size: 0.78rem; margin-top: 2px;">
-                    {meta.dateLabel} — {formatSize(file.sizeBytes)}
-                  </div>
+  {#if loading}
+    <p class="field__hint">Chargement…</p>
+  {:else if !overview || allCompetitions.length === 0}
+    <p class="field__hint">Aucune compétition pour le moment.</p>
+  {:else if visibleCompetitions.length === 0}
+    <p class="field__hint">Aucune compétition ne correspond à ce filtre.</p>
+  {:else}
+    <div class="comp-list">
+      {#each visibleCompetitions as comp (comp.code)}
+        <div class="comp-item">
+          <div class="comp-item__header">
+            <button
+              type="button"
+              class="comp-item__toggle"
+              aria-expanded={isExpanded(comp.code)}
+              onclick={() => toggleExpand(comp.code)}
+            >
+              <span class={["comp-item__chevron", isExpanded(comp.code) && "comp-item__chevron--open"]}>
+                <Icon name="chevron-right" size={16} />
+              </span>
+
+              <div class="comp-item__info">
+                <div class="comp-item__title-row">
+                  <span class={["comp-item__code", comp.isDeleted && "comp-item__code--deleted"]}>
+                    {comp.code}
+                  </span>
+                  <span class={["badge", syncBadge(comp.state).cls]}>
+                    <span class="badge__dot"></span>
+                    {syncBadge(comp.state).label}
+                  </span>
                 </div>
+
+                <div class="comp-item__meta tabular">
+                  {#if comp.state === "db-only"}
+                    Présente dans Ianseo — pas encore enregistrée sur le disque
+                  {:else if comp.isDeleted}
+                    Archivée{comp.modifiedLabel ? ` (${comp.modifiedLabel})` : ""}{comp.sizeDisplay
+                      ? ` · ${comp.sizeDisplay}`
+                      : ""}
+                  {:else}
+                    {#if comp.modifiedLabel}
+                      Dernier fichier : {comp.modifiedLabel}
+                    {:else}
+                      Dans Ianseo
+                    {/if}
+                    {#if comp.sizeDisplay}
+                      · {comp.sizeDisplay}
+                    {/if}
+                  {/if}
+                </div>
+              </div>
+            </button>
+
+            <div class="comp-item__actions">
+              {#if comp.needsSave && overview.containerRunning}
                 <button
                   type="button"
-                  class="icon-btn"
+                  class="btn btn-primary btn--sm"
                   disabled={isBusy}
-                  aria-label={`Restaurer ${meta.code} (${meta.dateLabel})`}
-                  title="Restaurer cette version"
-                  onclick={() =>
-                    (pendingRestore = {
-                      category: restoreTab,
-                      fileName: file.fileName,
-                      label: `${meta.code} du ${meta.dateLabel}`,
-                    })}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    handleExport(comp.code);
+                  }}
                 >
-                  <Icon name="restart" size={15} />
+                  <Icon name="download" size={14} />
+                  <span>{savingCode === comp.code ? "Sauvegarde…" : "Sauvegarder"}</span>
                 </button>
-              </div>
-            {/each}
+              {/if}
+
+              <span class="comp-count-pill tabular">
+                {#if comp.snapshots.length === 0}
+                  0 version
+                {:else if comp.snapshots.length === 1}
+                  1 version
+                {:else}
+                  {comp.snapshots.length} versions
+                {/if}
+              </span>
+            </div>
           </div>
 
-          {#if currentList.length > limit}
-            <div style="margin-top: 8px;">
-              <button
-                type="button"
-                class="btn btn-secondary btn--sm"
-                onclick={() => (limit += 15)}
-              >
-                Afficher plus ({currentList.length - limit})
-              </button>
+          {#if isExpanded(comp.code)}
+            <div class="comp-item__body">
+              {#if comp.snapshots.length === 0}
+                <p class="field__hint">
+                  {#if comp.state === "db-only"}
+                    Aucune sauvegarde pour le moment. Cliquez sur « Sauvegarder » pour créer la
+                    première copie maintenant.
+                  {:else}
+                    Aucune ancienne version conservée dans l’historique pour cette compétition.
+                  {/if}
+                </p>
+              {:else}
+                <div class="comp-item__body-head">
+                  <span>Anciennes sauvegardes de <strong class="mono">{comp.code}</strong></span>
+                  <span>Une copie de sécurité de l’état actuel est toujours créée avant restauration.</span>
+                </div>
+
+                <div class="comp-snapshot-list">
+                  {#each comp.snapshots.slice(0, snapshotLimitFor(comp.code)) as snap (snap.category + ":" + snap.file.fileName)}
+                    <div class="comp-snapshot-row" title={snap.file.fileName}>
+                      <div class="comp-snapshot-row__main">
+                        <div class="comp-snapshot-row__meta">
+                          <strong class="tabular" style="font-size: 0.85rem;">
+                            {snap.dateLabel}
+                          </strong>
+                          <span
+                            class={["badge", snap.tagCls]}
+                            style="padding: 1px 7px; font-size: 0.72rem;"
+                          >
+                            {snap.tag}
+                          </span>
+                          <span class="field__hint tabular" style="font-size: 0.78rem;">
+                            {formatSize(snap.file.sizeBytes)}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          class="btn btn-secondary btn--sm"
+                          disabled={isBusy}
+                          aria-label={`Restaurer ${comp.code} (${snap.dateLabel})`}
+                          onclick={() =>
+                            (pendingRestore = {
+                              code: comp.code,
+                              category: snap.category,
+                              fileName: snap.file.fileName,
+                              label: `${comp.code} du ${snap.dateLabel}`,
+                            })}
+                        >
+                          <Icon name="restart" size={14} />
+                          <span>Restaurer</span>
+                        </button>
+                      </div>
+
+                      {#if pendingRestore?.category === snap.category && pendingRestore?.fileName === snap.file.fileName}
+                        <div class="comp-snapshot-row__confirm">
+                          <span style="font-size: 0.84rem;">
+                            Restaurer <strong>{pendingRestore?.label}</strong> ?
+                          </span>
+                          <div class="actions-row">
+                            <button
+                              type="button"
+                              class="btn btn-primary btn--sm"
+                              disabled={isBusy}
+                              onclick={executeRestore}
+                            >
+                              Confirmer
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-secondary btn--sm"
+                              disabled={isBusy}
+                              onclick={() => (pendingRestore = null)}
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        </div>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+
+                {#if comp.snapshots.length > snapshotLimitFor(comp.code)}
+                  <div>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn--sm"
+                      onclick={() => showMoreSnapshots(comp.code)}
+                    >
+                      Afficher plus ({comp.snapshots.length - snapshotLimitFor(comp.code)})
+                    </button>
+                  </div>
+                {/if}
+              {/if}
             </div>
           {/if}
-        {/if}
-      </div>
-    </section>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  <!-- Nettoyage RGPD discret en pied de carte -->
+  <div class="comp-footer">
+    <div class="title-row">
+      <span class="field__hint">Fin de saison</span>
+      <InfoTip
+        text="Supprime les anciennes copies et archives (données d’archers et photos) sans toucher aux compétitions en cours."
+      />
+    </div>
+    <button
+      type="button"
+      class="btn btn-danger-outline btn--sm"
+      disabled={isBusy}
+      onclick={() => (confirmPurge = !confirmPurge)}
+    >
+      <Icon name="trash" size={14} />
+      <span>Nettoyer</span>
+    </button>
   </div>
-{/if}
+
+  {#if confirmPurge}
+    <div class="confirm-drawer confirm-drawer--danger" style="margin-bottom: 0;">
+      <p style="font-size: 0.85rem; margin-bottom: 8px;">
+        Supprimer définitivement l’historique et les archives ? Les compétitions actuelles restent
+        intactes.
+      </p>
+      <div class="actions-row">
+        <button type="button" class="btn btn-danger btn--sm" disabled={isBusy} onclick={executePurge}>
+          Confirmer
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary btn--sm"
+          disabled={isBusy}
+          onclick={() => (confirmPurge = false)}
+        >
+          Annuler
+        </button>
+      </div>
+    </div>
+  {/if}
+</section>
+
+<!-- Panneau de gestion du temps / fréquence des sauvegardes automatiques -->
+<section class="card stack-gap">
+  <div
+    style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;"
+  >
+    <div class="title-row">
+      <Icon name="clock" size={17} />
+      <h2 style="font-size: 1.05rem;">Fréquence des sauvegardes automatiques</h2>
+      <InfoTip
+        text="Définit l’intervalle auquel Ianseo enregistre automatiquement les compétitions modifiées, ainsi que le nombre d’anciennes versions conservées par compétition."
+      />
+    </div>
+
+    <span
+      class={[
+        "badge",
+        backupEnabled
+          ? backupIntervalSec > 0
+            ? "badge--healthy"
+            : "badge--info"
+          : "badge--stopped",
+      ]}
+    >
+      <span class="badge__dot"></span>
+      {formatDurationLabel(backupEnabled, Math.max(0, Math.round(backupIntervalSec || 0)))}
+    </span>
+  </div>
+
+  <div class="field" style="margin-top: 12px;">
+    <label class="checkbox-row">
+      <input type="checkbox" bind:checked={backupEnabled} disabled={isBusy} />
+      <span>Activer la sauvegarde automatique des compétitions (.ianseo)</span>
+    </label>
+  </div>
+
+  <div class="schedule-grid">
+    <div class="field">
+      <span class="field__label" style="font-weight: 600; font-size: 0.86rem;">
+        Intervalle entre deux sauvegardes
+      </span>
+
+      <div class="schedule-presets" role="group" aria-label="Intervalles prédéfinis">
+        {#each INTERVAL_PRESETS as preset}
+          <button
+            type="button"
+            class={[
+              "preset-pill",
+              backupIntervalSec === preset.seconds && "preset-pill--active",
+            ]}
+            disabled={!backupEnabled || isBusy}
+            onclick={() => setIntervalPreset(preset.seconds)}
+          >
+            {preset.label}
+          </button>
+        {/each}
+      </div>
+
+      <div class="schedule-custom-row">
+        <label for="backup-custom-interval" class="field__hint">Personnalisé :</label>
+        <input
+          id="backup-custom-interval"
+          type="number"
+          min="0"
+          step={intervalUnit === "min" ? 1 : 30}
+          class="input tabular"
+          disabled={!backupEnabled || isBusy}
+          value={customIntervalDisplay}
+          oninput={handleCustomIntervalInput}
+        />
+        <select
+          aria-label="Unité de temps"
+          class="input"
+          disabled={!backupEnabled || isBusy}
+          value={intervalUnit}
+          onchange={handleUnitChange}
+        >
+          <option value="min">minutes</option>
+          <option value="sec">secondes</option>
+        </select>
+      </div>
+      <span class="field__hint">
+        0 = sauvegarde uniquement à l’arrêt du serveur et avant chaque mise à jour.
+      </span>
+    </div>
+
+    <div class="field">
+      <label for="backup-keep-panel" style="font-weight: 600; font-size: 0.86rem;">
+        Versions conservées par compétition
+      </label>
+      <input
+        id="backup-keep-panel"
+        type="number"
+        min="0"
+        max="200"
+        class="input tabular"
+        style="max-width: 120px;"
+        disabled={!backupEnabled || isBusy}
+        bind:value={backupKeep}
+      />
+      <span class="field__hint">
+        Nombre d’anciennes copies conservées dans l’historique (défaut : 10, 0 = désactivé).
+      </span>
+    </div>
+  </div>
+
+  {#if scheduleDirty}
+    <div class="schedule-footer">
+      <button
+        type="button"
+        class="btn btn-secondary btn--sm"
+        disabled={isBusy}
+        onclick={revertSchedule}
+      >
+        Annuler
+      </button>
+
+      <div class="actions-row">
+        {#if stackRunning}
+          <button
+            type="button"
+            class="btn btn-secondary btn--sm"
+            disabled={isBusy}
+            onclick={() => handleSaveSchedule(false)}
+          >
+            Enregistrer sans redémarrer
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="btn btn-primary btn--sm"
+          disabled={isBusy}
+          onclick={() => handleSaveSchedule(true)}
+        >
+          {#if savingSchedule}
+            Application…
+          {:else if stackRunning}
+            Enregistrer et appliquer
+          {:else}
+            Enregistrer
+          {/if}
+        </button>
+      </div>
+    </div>
+  {/if}
+</section>

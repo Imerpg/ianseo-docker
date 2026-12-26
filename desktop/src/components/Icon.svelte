@@ -22,6 +22,8 @@
     | "x"
     | "chevron-up"
     | "chevron-down"
+    | "chevron-right"
+    | "clock"
     | "trash"
     | "upload"
     | "download"
@@ -135,6 +137,11 @@
     <path d="m18 15-6-6-6 6" />
   {:else if name === "chevron-down"}
     <path d="m6 9 6 6 6-6" />
+  {:else if name === "chevron-right"}
+    <path d="m9 18 6-6-6-6" />
+  {:else if name === "clock"}
+    <circle cx="12" cy="12" r="9" />
+    <polyline points="12 7 12 12 15.5 14" />
   {:else if name === "trash"}
     <path d="M3 6h18" />
     <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />

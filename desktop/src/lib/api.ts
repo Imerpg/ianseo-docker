@@ -214,8 +214,11 @@ export async function getBackupOverview(): Promise<BackupOverview> {
   return invoke<BackupOverview>("get_backup_overview");
 }
 
-export async function runCompetitionExport(force: boolean): Promise<BackupOverview> {
-  return invoke<BackupOverview>("run_competition_export", { force });
+export async function runCompetitionExport(
+  force: boolean,
+  code?: string,
+): Promise<BackupOverview> {
+  return invoke<BackupOverview>("run_competition_export", { force, code: code ?? null });
 }
 
 export async function importCompetitionFile(sourcePath: string): Promise<BackupOverview> {

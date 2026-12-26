@@ -28,6 +28,7 @@ $flags = [
     'no-archive' => false,
     'reason' => '',
     'file' => '',
+    'code' => '',
 ];
 
 for ($i = 2; $i < $argc; $i++) {
@@ -42,6 +43,8 @@ for ($i = 2; $i < $argc; $i++) {
         $flags['reason'] = preg_replace('/[^A-Za-z0-9_-]/', '', substr($arg, 9)) ?? '';
     } elseif (str_starts_with($arg, '--file=')) {
         $flags['file'] = basename(substr($arg, 7));
+    } elseif (str_starts_with($arg, '--code=')) {
+        $flags['code'] = trim(substr($arg, 7));
     } else {
         fwrite(STDERR, gmdate('Y-m-d\TH:i:s\Z') . " [ERROR] ianseo_backup: unknown option: {$arg}\n");
         exit(2);
@@ -49,7 +52,7 @@ for ($i = 2; $i < $argc; $i++) {
 }
 
 if (!in_array($command, ['export', 'import', 'status'], true)) {
-    fwrite(STDERR, "Usage: ianseo-backup <export|import|status> [--force] [--quiet-unchanged] [--no-archive] [--reason=LABEL] [--file=NAME.ianseo]\n");
+    fwrite(STDERR, "Usage: ianseo-backup <export|import|status> [--force] [--quiet-unchanged] [--no-archive] [--reason=LABEL] [--file=NAME.ianseo] [--code=CODE]\n");
     exit(2);
 }
 
@@ -372,6 +375,14 @@ function fetch_db_competitions(): array
 if ($command === 'export') {
     $state = load_state($statePath);
     $dbComps = fetch_db_competitions();
+    $targetCode = $flags['code'];
+    if ($targetCode !== '') {
+        if (!isset($dbComps[$targetCode])) {
+            log_msg('ERROR', "competition '{$targetCode}' not found in MySQL database");
+            exit(1);
+        }
+        $dbComps = [$targetCode => $dbComps[$targetCode]];
+    }
 
     $exported = 0;
     $unchanged = 0;
@@ -469,7 +480,7 @@ if ($command === 'export') {
     }
 
     // Archive competitions that were tracked previously but deleted from Ianseo
-    if (!$flags['no-archive']) {
+    if (!$flags['no-archive'] && $targetCode === '') {
         foreach (array_keys($state['competitions']) as $rawTrackedCode) {
             $trackedCode = (string) $rawTrackedCode;
             if (isset($dbComps[$trackedCode])) {

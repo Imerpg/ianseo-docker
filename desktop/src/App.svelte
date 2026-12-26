@@ -552,6 +552,7 @@
           {:else if activeTab === "backups"}
             <Backups
               {snapshot}
+              onUpdated={(next) => (snapshot = next)}
               onRefresh={refreshSnapshot}
               onOpenLogs={() => openAdvancedSection("logs")}
               onNotifyDone={notifyOperationDone}
