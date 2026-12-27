@@ -16,8 +16,8 @@
         "title": "Ianseo Docker",
         "width": 1080,
         "height": 760,
-        "minWidth": 880,
-        "minHeight": 620,
+        "minWidth": 680,
+        "minHeight": 580,
         "resizable": true,
         "center": true
       }
@@ -62,7 +62,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEU5MzMwQUE3MTM4RDJDREQKUldUZExJMFRwd296NlpmdnJFS1kwWi95bjU2ajlxajVEeGk4N09Vb3dxcDQwNEh1Z2hTYmFRNWQK",
       "endpoints": [
         "https://github.com/Imerpg/ianseo-docker/releases/latest/download/latest.json"
       ]
