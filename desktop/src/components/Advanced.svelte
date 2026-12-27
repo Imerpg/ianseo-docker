@@ -13,6 +13,7 @@
     saveEnvSettings,
   } from "../lib/api";
   import {
+    MASKED_SECRET,
     normalizeAppError,
     type AppError,
     type BackupOverview,
@@ -25,6 +26,7 @@
   import InfoTip from "./InfoTip.svelte";
   import Logs from "./Logs.svelte";
   import Reset from "./Reset.svelte";
+  import { formatSize } from "../lib/format";
 
   export type AdvancedSection = "server" | "sql" | "logs" | "system" | "reset";
 
@@ -127,12 +129,6 @@
   onMount(() => {
     refreshMeta();
   });
-
-  function formatSize(bytes: number): string {
-    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
-    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
-    return `${bytes} o`;
-  }
 
   async function runServerOp(action: () => Promise<DashboardSnapshot>, doneMsg: string) {
     busy = true;
@@ -522,7 +518,34 @@
 
       <div class="field">
         <label for="sys-upd-pass">Mot de passe développeur (optionnel)</label>
-        <input id="sys-upd-pass" type="password" class="input" bind:value={sysDraft.ianseoUpdatePass} />
+        <div class="input-row">
+          <input
+            id="sys-upd-pass"
+            type="password"
+            class="input"
+            autocomplete="off"
+            placeholder={sysDraft.ianseoUpdatePass === MASKED_SECRET
+              ? "•••••••• (enregistré — saisir pour remplacer)"
+              : ""}
+            value={sysDraft.ianseoUpdatePass === MASKED_SECRET ? "" : sysDraft.ianseoUpdatePass}
+            oninput={(e) => {
+              const v = e.currentTarget.value;
+              sysDraft.ianseoUpdatePass =
+                v === "" && snapshot.settings.ianseoUpdatePass === MASKED_SECRET
+                  ? MASKED_SECRET
+                  : v;
+            }}
+          />
+          {#if sysDraft.ianseoUpdatePass === MASKED_SECRET}
+            <button
+              type="button"
+              class="btn btn-secondary"
+              onclick={() => (sysDraft.ianseoUpdatePass = "")}
+            >
+              Effacer
+            </button>
+          {/if}
+        </div>
       </div>
     </div>
 
@@ -537,6 +560,13 @@
       <label class="checkbox-row">
         <input type="checkbox" bind:checked={sysDraft.ianseoUpdateForce} />
         <span>Forcer la mise à jour même si la version semble identique</span>
+      </label>
+    </div>
+
+    <div class="field" style="margin-bottom: 8px;">
+      <label class="checkbox-row">
+        <input type="checkbox" bind:checked={sysDraft.ianseoUiOverlay} />
+        <span>Activer la surcouche visuelle Apache pour Ianseo (mode sombre et lisibilité)</span>
       </label>
     </div>
 
@@ -557,7 +587,7 @@
           error = null;
         }}
       >
-        Annuler
+        Annuler les modifications
       </button>
 
       <div class="actions-row">
@@ -567,7 +597,7 @@
           disabled={!sysDirty || isBusy}
           onclick={() => saveSystemParams(false)}
         >
-          Enregistrer
+          Enregistrer uniquement
         </button>
         <button
           type="button"

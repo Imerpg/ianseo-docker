@@ -1,5 +1,4 @@
 <script lang="ts">
-  import QRCode from "qrcode";
   import {
     applyPortFix,
     fixDockerLinuxPermissions,
@@ -12,6 +11,7 @@
     startStack,
     stopStack,
   } from "../lib/api";
+  import { focusTrap } from "../lib/focusTrap";
   import {
     normalizeAppError,
     type AppError,
@@ -26,8 +26,6 @@
     snapshot: DashboardSnapshot;
     onRefresh: () => Promise<void>;
     onOpenLogs: () => void;
-    onOpenNetworkSettings?: () => void;
-    onOpenSecuritySettings?: () => void;
     onNotifyDone: (msg: string) => void;
   }
 
@@ -42,8 +40,8 @@
   let actionError = $state<AppError | null>(null);
   let selectedLanIndex = $state(0);
   let copiedUrl = $state(false);
-  let qrSvg = $state("");
-  let qrLargeSvg = $state("");
+  let qrDataUrl = $state("");
+  let qrLargeDataUrl = $state("");
   let showQrModal = $state(false);
 
   const isBusy = $derived(localBusy || snapshot.activeOperation !== null);
@@ -79,16 +77,33 @@
   $effect(() => {
     const url = selectedLan?.url;
     if (!url || !snapshot.securityWarnings.exposedOnLan) {
-      qrSvg = "";
-      qrLargeSvg = "";
+      qrDataUrl = "";
+      qrLargeDataUrl = "";
       return;
     }
-    QRCode.toString(url, { type: "svg", width: 84, margin: 1 })
-      .then((svg) => (qrSvg = svg))
-      .catch(() => (qrSvg = ""));
-    QRCode.toString(url, { type: "svg", width: 320, margin: 2 })
-      .then((svg) => (qrLargeSvg = svg))
-      .catch(() => (qrLargeSvg = ""));
+    let cancelled = false;
+    import("qrcode")
+      .then((QRCode) =>
+        Promise.all([
+          QRCode.toDataURL(url, { width: 168, margin: 1 }),
+          QRCode.toDataURL(url, { width: 320, margin: 2 }),
+        ]),
+      )
+      .then(([small, large]) => {
+        if (!cancelled) {
+          qrDataUrl = small;
+          qrLargeDataUrl = large;
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          qrDataUrl = "";
+          qrLargeDataUrl = "";
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   });
 
   async function runAction(fn: () => Promise<DashboardSnapshot>, doneMsg: string) {
@@ -153,13 +168,40 @@
     }
   }
 
+  async function handleOpenUrl(url: string) {
+    try {
+      await openExternalUrl(url);
+    } catch (e) {
+      pushToast({
+        tone: "warning",
+        title: "Ouverture impossible",
+        message: normalizeAppError(e).message,
+      });
+    }
+  }
+
+  async function handleOpenFolder(path: string) {
+    try {
+      await openLocalFolder(path);
+    } catch (e) {
+      pushToast({
+        tone: "warning",
+        title: "Ouverture du dossier impossible",
+        message: normalizeAppError(e).message,
+      });
+    }
+  }
+
   async function copyLanUrl(url: string) {
     try {
       await navigator.clipboard.writeText(url);
       copiedUrl = true;
       setTimeout(() => (copiedUrl = false), 2000);
     } catch {
-      // Ignore clipboard failure
+      pushToast({
+        tone: "warning",
+        message: "Impossible de copier l’adresse dans le presse-papiers.",
+      });
     }
   }
 
@@ -202,7 +244,7 @@
           type="button"
           class="btn btn-primary"
           disabled={isBusy}
-          onclick={() => openExternalUrl(snapshot.localUrl)}
+          onclick={() => handleOpenUrl(snapshot.localUrl)}
         >
           <Icon name="external" size={16} />
           <span>Ouvrir Ianseo</span>
@@ -243,7 +285,7 @@
 
       <button
         type="button"
-        class="icon-btn icon-btn--ghost"
+        class="icon-btn"
         disabled={isBusy}
         aria-label="Actualiser l’état"
         title="Actualiser"
@@ -254,7 +296,7 @@
     </div>
   </div>
 
-  {#if snapshot.securityWarnings.exposedOnLan && selectedLan && qrSvg}
+  {#if snapshot.securityWarnings.exposedOnLan && selectedLan && qrDataUrl}
     <button
       type="button"
       class="qr-frame qr-frame--button"
@@ -262,7 +304,14 @@
       title={`QR code Wi-Fi (${selectedLan.url}) — cliquer pour agrandir`}
       onclick={() => (showQrModal = true)}
     >
-      {@html qrSvg}
+      <img
+        src={qrDataUrl}
+        alt={`QR code d’accès Wi-Fi vers ${selectedLan.url}`}
+        class="qr-frame__img"
+        width="84"
+        height="84"
+      />
+      <span class="qr-frame__caption">Wi-Fi · Agrandir</span>
     </button>
   {/if}
 </section>
@@ -273,6 +322,7 @@
     <Icon name="archive" size={17} />
     <h2 style="font-size: 1.05rem;">Compétitions et état</h2>
     <InfoTip
+      label="Aide : Compétitions et état"
       text="Résumé rapide de votre installation : mode de démarrage et nombre de compétitions sauvegardées sur cet ordinateur."
     />
   </div>
@@ -293,7 +343,7 @@
       <button
         type="button"
         class="btn btn-secondary btn--sm"
-        onclick={() => openLocalFolder(snapshot.backupDir)}
+        onclick={() => handleOpenFolder(snapshot.backupDir)}
       >
         <Icon name="folder" size={15} />
         <span>Ouvrir le dossier des sauvegardes</span>
@@ -302,7 +352,7 @@
   {/if}
 </section>
 
-{#if showQrModal && selectedLan && qrLargeSvg}
+{#if showQrModal && selectedLan && qrLargeDataUrl}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -317,6 +367,7 @@
       aria-modal="true"
       aria-labelledby="qr-modal-title"
       style="text-align: center;"
+      {@attach focusTrap}
     >
       <div class="modal-header">
         <h2 id="qr-modal-title" style="font-size: 1.2rem;">Accès tablettes (Wi-Fi)</h2>
@@ -345,7 +396,12 @@
 
       <div style="display: flex; justify-content: center;">
         <div class="qr-frame qr-frame--large">
-          {@html qrLargeSvg}
+          <img
+            src={qrLargeDataUrl}
+            alt={`QR code d’accès Wi-Fi vers ${selectedLan.url}`}
+            width="280"
+            height="280"
+          />
         </div>
       </div>
 

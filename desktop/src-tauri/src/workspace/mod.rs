@@ -154,6 +154,28 @@ pub fn resolve_compose_project_name(dir: &Path) -> String {
     normalize_compose_project_name(base)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackHashCacheEntry {
+    pub workspace_dir: PathBuf,
+    pub fingerprint: Vec<(u64, u128)>,
+    pub hash: String,
+}
+
+fn stack_files_fingerprint(root: &Path) -> Option<Vec<(u64, u128)>> {
+    let mut fp = Vec::with_capacity(STACK_FILES.len());
+    for rel in STACK_FILES {
+        let meta = fs::metadata(root.join(rel)).ok()?;
+        let modified = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        fp.push((meta.len(), modified));
+    }
+    Some(fp)
+}
+
 /// Compute a deterministic SHA-256 hash over the canonical stack files in `root`.
 pub fn compute_stack_hash(root: &Path) -> Result<String, String> {
     let mut hasher = Sha256::new();
@@ -169,8 +191,39 @@ pub fn compute_stack_hash(root: &Path) -> Result<String, String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-pub fn count_backup_competitions(workspace_dir: &Path) -> usize {
-    let comp_dir = resolve_backup_dir(workspace_dir).join("competitions");
+/// Compute or reuse a cached stack hash keyed by `(workspace_dir, file lengths & mtimes)`.
+pub fn compute_stack_hash_cached(
+    root: &Path,
+    cached: Option<&StackHashCacheEntry>,
+) -> Result<(String, Option<StackHashCacheEntry>), String> {
+    if let Some(fp) = stack_files_fingerprint(root) {
+        if let Some(entry) = cached {
+            if entry.workspace_dir == root && entry.fingerprint == fp {
+                return Ok((entry.hash.clone(), None));
+            }
+        }
+        let hash = compute_stack_hash(root)?;
+        let next_cache = StackHashCacheEntry {
+            workspace_dir: root.to_path_buf(),
+            fingerprint: fp,
+            hash: hash.clone(),
+        };
+        return Ok((hash, Some(next_cache)));
+    }
+    Ok((compute_stack_hash(root)?, None))
+}
+
+pub fn resolve_backup_dir_from_setting(workspace_dir: &Path, raw_dir: &str) -> PathBuf {
+    let candidate = PathBuf::from(raw_dir);
+    if candidate.is_absolute() {
+        candidate
+    } else {
+        workspace_dir.join(candidate)
+    }
+}
+
+pub fn count_backup_competitions_in_dir(backup_dir: &Path) -> usize {
+    let comp_dir = backup_dir.join("competitions");
     let Ok(entries) = fs::read_dir(comp_dir) else {
         return 0;
     };
@@ -187,16 +240,16 @@ pub fn count_backup_competitions(workspace_dir: &Path) -> usize {
         .count()
 }
 
+pub fn count_backup_competitions(workspace_dir: &Path) -> usize {
+    let backup_dir = resolve_backup_dir(workspace_dir);
+    count_backup_competitions_in_dir(&backup_dir)
+}
+
 pub fn resolve_backup_dir(workspace_dir: &Path) -> PathBuf {
     let raw_dir = load_settings_from_workspace(workspace_dir)
         .map(|(s, _)| s.ianseo_backup_dir)
         .unwrap_or_else(|_| "./backups".to_string());
-    let candidate = PathBuf::from(&raw_dir);
-    if candidate.is_absolute() {
-        candidate
-    } else {
-        workspace_dir.join(candidate)
-    }
+    resolve_backup_dir_from_setting(workspace_dir, &raw_dir)
 }
 
 pub fn inspect_workspace(dir: &Path, embedded_stack_root: Option<&Path>) -> WorkspaceInspection {
@@ -208,6 +261,17 @@ pub fn inspect_workspace_with_hash(
     dir: &Path,
     embedded_stack_hash: Option<&str>,
 ) -> WorkspaceInspection {
+    let backup_dir = resolve_backup_dir(dir);
+    let (insp, _) = inspect_workspace_fast(dir, embedded_stack_hash, &backup_dir, None);
+    insp
+}
+
+pub fn inspect_workspace_fast(
+    dir: &Path,
+    embedded_stack_hash: Option<&str>,
+    backup_dir: &Path,
+    cached_hash: Option<&StackHashCacheEntry>,
+) -> (WorkspaceInspection, Option<StackHashCacheEntry>) {
     let exists = dir.is_dir();
     let is_valid_stack = exists
         && dir.join("docker-compose.yml").is_file()
@@ -216,28 +280,36 @@ pub fn inspect_workspace_with_hash(
     let is_git_repo = exists && dir.join(".git").exists();
     let compose_project_name = resolve_compose_project_name(dir);
     let backup_competition_count = if exists {
-        count_backup_competitions(dir)
+        count_backup_competitions_in_dir(backup_dir)
     } else {
         0
     };
 
+    let mut updated_cache = None;
     let stack_update_available = match (is_valid_stack, embedded_stack_hash) {
-        (true, Some(bundled)) => compute_stack_hash(dir)
-            .map(|local| local != bundled)
-            .unwrap_or(false),
+        (true, Some(bundled)) => match compute_stack_hash_cached(dir, cached_hash) {
+            Ok((local, new_entry)) => {
+                updated_cache = new_entry;
+                local != bundled
+            }
+            Err(_) => false,
+        },
         _ => false,
     };
 
-    WorkspaceInspection {
-        path: dir.display().to_string(),
-        exists,
-        is_valid_stack,
-        has_env,
-        is_git_repo,
-        compose_project_name,
-        backup_competition_count,
-        stack_update_available,
-    }
+    (
+        WorkspaceInspection {
+            path: dir.display().to_string(),
+            exists,
+            is_valid_stack,
+            has_env,
+            is_git_repo,
+            compose_project_name,
+            backup_competition_count,
+            stack_update_available,
+        },
+        updated_cache,
+    )
 }
 
 const MAX_STACK_BACKUPS: usize = 5;

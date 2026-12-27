@@ -99,6 +99,10 @@ export async function generatePasswords(): Promise<GeneratedPasswords> {
   return invoke<GeneratedPasswords>("generate_passwords");
 }
 
+export async function revealDatabasePasswords(): Promise<GeneratedPasswords> {
+  return invoke<GeneratedPasswords>("reveal_database_passwords");
+}
+
 export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
   return invoke<DashboardSnapshot>("get_dashboard_snapshot");
 }

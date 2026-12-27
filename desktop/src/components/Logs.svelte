@@ -18,6 +18,7 @@
   } from "../lib/types";
   import ErrorCard from "./ErrorCard.svelte";
   import { pushToast } from "../lib/toasts.svelte";
+  import { levelLabel, serviceLabel } from "../lib/format";
 
   interface Props {
     snapshot: DashboardSnapshot;
@@ -39,6 +40,7 @@
   let viewportEl: HTMLDivElement | null = $state(null);
 
   const MAX_RENDERED_LINES = 1500;
+  const MAX_BUFFERED_ENTRIES = 5000;
 
   function matchesLevel(level: LogLevel, filter: "all" | "warn" | "error"): boolean {
     if (filter === "error") return level === "error";
@@ -95,17 +97,34 @@
 
   onMount(() => {
     let unlisten: (() => void) | undefined;
+    let pendingQueue: LogEntry[] = [];
+    let rafId: number | null = null;
+
+    const flushLogs = () => {
+      rafId = null;
+      if (pendingQueue.length === 0) return;
+      const batch = pendingQueue;
+      pendingQueue = [];
+      const combined = entries.concat(batch);
+      entries =
+        combined.length > MAX_BUFFERED_ENTRIES
+          ? combined.slice(combined.length - MAX_BUFFERED_ENTRIES)
+          : combined;
+      scrollToBottom();
+    };
 
     (async () => {
       unlisten = await onLogEntry((entry) => {
-        const next = entries.length >= 5000 ? [...entries.slice(-4999), entry] : [...entries, entry];
-        entries = next;
-        scrollToBottom();
+        pendingQueue.push(entry);
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(flushLogs);
+        }
       });
       await connectStream();
     })();
 
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       unlisten?.();
       stopLogStream().catch(() => {});
     };
@@ -118,7 +137,7 @@
 
   function formatEntryLine(entry: LogEntry): string {
     const ts = entry.timestamp ? entry.timestamp.slice(11, 19) : "--:--:--";
-    const svc = entry.service === "web" ? "Serveur" : entry.service === "db" ? "Base" : "Système";
+    const svc = serviceLabel(entry.service);
     const ctx = entry.context ? `${entry.context}: ` : "";
     return `[${ts}] [${svc}] [${entry.level.toUpperCase()}] ${ctx}${entry.message}`;
   }
@@ -131,7 +150,10 @@
       copied = true;
       setTimeout(() => (copied = false), 2000);
     } catch {
-      // Ignore clipboard failures
+      pushToast({
+        tone: "warning",
+        message: "Impossible de copier les journaux dans le presse-papiers.",
+      });
     }
   }
 
@@ -158,27 +180,6 @@
       error = normalizeAppError(e);
     } finally {
       exporting = false;
-    }
-  }
-
-  function serviceBadgeText(service: string): string {
-    if (service === "web") return "Serveur";
-    if (service === "db") return "Base";
-    return "Système";
-  }
-
-  function levelBadgeText(level: LogLevel): string {
-    switch (level) {
-      case "error":
-        return "ERREUR";
-      case "warn":
-        return "ALERTE";
-      case "ok":
-        return "OK";
-      case "info":
-        return "INFO";
-      default:
-        return "LOG";
     }
   }
 </script>
@@ -360,10 +361,10 @@
             {entry.timestamp ? entry.timestamp.slice(11, 19) : "--:--:--"}
           </span>
           <span class={["log-svc", `log-svc--${entry.service}`]}>
-            {serviceBadgeText(entry.service)}
+            {serviceLabel(entry.service)}
           </span>
           <span class={["log-lvl", `log-lvl--${entry.level}`]}>
-            {levelBadgeText(entry.level)}
+            {levelLabel(entry.level)}
           </span>
           <span class="log-msg">
             {#if entry.context}

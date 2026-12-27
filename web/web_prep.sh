@@ -62,6 +62,10 @@ CONFIG_FILE="$INSTALL_DIR/Common/config.inc.php"
 DB_HOST="${DB_HOST:-db}"
 MYSQL_SSL_SKIP="${MYSQL_SSL_SKIP:-1}"
 IANSEO_URL="${IANSEO_URL:-http://localhost/ianseo/Update/index-action.php}"
+if [[ "$IANSEO_URL" == *".."* ]] || ! [[ "$IANSEO_URL" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?/ianseo/Update/[A-Za-z0-9._/-]*$ ]]; then
+    notify "ERROR" "validation" "IANSEO_URL must target container localhost (/ianseo/Update/...) without traversal or special characters"
+    exit 1
+fi
 IANSEO_AUTO_UPDATE="${IANSEO_AUTO_UPDATE:-0}"
 IANSEO_UI_OVERLAY="${IANSEO_UI_OVERLAY:-1}"
 IANSEO_UPDATE_USER="${IANSEO_UPDATE_USER:-}"
@@ -224,6 +228,8 @@ download_ianseo()
             exit 1
         fi
         notify "OK" "download_ianseo" "archive SHA-256 verified"
+    else
+        notify "WARN" "download_ianseo" "no SHA-256 checksum configured for Ianseo_${IANSEO_VERSION}.zip — set IANSEO_ZIP_SHA256 in .env to verify integrity"
     fi
 }
 
@@ -515,7 +521,9 @@ doUpdate()
     fi
 
     # 2. Launch the official updater (may take minutes — rely on the poll below)
-    local curl_user curl_pass
+    local curl_url curl_user curl_pass
+    curl_url="${IANSEO_URL//\\/\\\\}"
+    curl_url="${curl_url//\"/\\\"}"
     curl_user="${IANSEO_UPDATE_USER//\\/\\\\}"
     curl_user="${curl_user//\"/\\\"}"
     curl_pass="${IANSEO_UPDATE_PASS//\\/\\\\}"
@@ -523,7 +531,7 @@ doUpdate()
 
     if ! update_err=$(
         {
-            printf 'url = "%s"\n' "$IANSEO_URL"
+            printf 'url = "%s"\n' "$curl_url"
             printf 'request = "POST"\n'
             printf 'data = "act=doUpdate"\n'
             printf 'data-urlencode = "user=%s"\n' "$curl_user"

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { LogLevel } from "../lib/types";
+  import { levelLabel, serviceLabel } from "../lib/format";
 
   interface Props {
     lines?: string[];
@@ -33,27 +34,6 @@
   let viewportEl = $state<HTMLDivElement | null>(null);
 
   const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
-
-  function serviceLabel(service: ServiceKind): string {
-    if (service === "web") return "Serveur";
-    if (service === "db") return "Base";
-    return "Système";
-  }
-
-  function levelLabel(level: LogLevel): string {
-    switch (level) {
-      case "error":
-        return "ERREUR";
-      case "warn":
-        return "ALERTE";
-      case "ok":
-        return "OK";
-      case "info":
-        return "INFO";
-      default:
-        return "LOG";
-    }
-  }
 
   function parseRawLine(raw: string, index: number, fallbackSvc: ServiceKind): ParsedConsoleRow {
     let line = raw.replace(ANSI_RE, "").replace(/\r$/, "");

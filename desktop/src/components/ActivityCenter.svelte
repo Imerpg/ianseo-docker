@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { focusTrap } from "../lib/focusTrap";
   import Icon from "./Icon.svelte";
   import {
     clearToastHistory,
@@ -230,7 +231,11 @@
       open && "activity-trigger--open",
       isRunning && "activity-trigger--running",
     ]}
-    aria-label="Ouvrir le centre d’activité"
+    aria-label={isRunning
+      ? "Ouvrir le centre d’activité (opération en cours)"
+      : unreadCount > 0
+        ? `Ouvrir le centre d’activité (${unreadCount} non ${unreadCount > 1 ? "lues" : "lue"})`
+        : "Ouvrir le centre d’activité"}
     aria-haspopup="dialog"
     aria-expanded={open}
     onclick={toggleTray}
@@ -451,6 +456,7 @@
       role="dialog"
       aria-modal="true"
       aria-label="Centre d’activité complet"
+      {@attach focusTrap}
     >
       <div class="activity-panel-header">
         {#if focusedId !== null}
@@ -557,11 +563,10 @@
             />
           </div>
 
-          <div class="filter-group" role="tablist" aria-label="Filtrer par type">
+          <div class="filter-group" role="group" aria-label="Filtrer par type">
             <button
               type="button"
-              role="tab"
-              aria-selected={toneFilter === "all"}
+              aria-pressed={toneFilter === "all"}
               class={["filter-pill", toneFilter === "all" && "filter-pill--active"]}
               onclick={() => (toneFilter = "all")}
             >
@@ -569,8 +574,7 @@
             </button>
             <button
               type="button"
-              role="tab"
-              aria-selected={toneFilter === "success"}
+              aria-pressed={toneFilter === "success"}
               class={["filter-pill", toneFilter === "success" && "filter-pill--active"]}
               onclick={() => (toneFilter = "success")}
             >
@@ -578,8 +582,7 @@
             </button>
             <button
               type="button"
-              role="tab"
-              aria-selected={toneFilter === "warning"}
+              aria-pressed={toneFilter === "warning"}
               class={["filter-pill", toneFilter === "warning" && "filter-pill--active"]}
               onclick={() => (toneFilter = "warning")}
             >
@@ -587,8 +590,7 @@
             </button>
             <button
               type="button"
-              role="tab"
-              aria-selected={toneFilter === "info"}
+              aria-pressed={toneFilter === "info"}
               class={["filter-pill", toneFilter === "info" && "filter-pill--active"]}
               onclick={() => (toneFilter = "info")}
             >

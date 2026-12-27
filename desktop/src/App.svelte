@@ -34,6 +34,8 @@
   import Update from "./components/Update.svelte";
   import Wizard from "./components/Wizard.svelte";
   import { dismissToast, getToasts, pushToast, recordNotification, type ToastTone } from "./lib/toasts.svelte";
+  import { focusTrap } from "./lib/focusTrap";
+  import { prefixTimestamp } from "./lib/format";
 
   type ActiveTab = "dashboard" | "backups" | "update" | "app" | "advanced" | "settings";
   type ThemeChoice = "system" | "light" | "dark";
@@ -228,26 +230,34 @@
   function openSettingsSection(section: SettingsSection) {
     settingsSection = section;
     settingsMenuOpen = true;
+    advancedMenuOpen = false;
     activeTab = "settings";
   }
 
   function openAdvancedSection(section: AdvancedSection) {
     advancedSection = section;
     advancedMenuOpen = true;
+    settingsMenuOpen = false;
     activeTab = "advanced";
   }
 
   function toggleSettingsMenu() {
     settingsMenuOpen = !settingsMenuOpen;
-    if (settingsMenuOpen && activeTab !== "settings") {
-      activeTab = "settings";
+    if (settingsMenuOpen) {
+      advancedMenuOpen = false;
+      if (activeTab !== "settings") {
+        activeTab = "settings";
+      }
     }
   }
 
   function toggleAdvancedMenu() {
     advancedMenuOpen = !advancedMenuOpen;
-    if (advancedMenuOpen && activeTab !== "advanced") {
-      activeTab = "advanced";
+    if (advancedMenuOpen) {
+      settingsMenuOpen = false;
+      if (activeTab !== "advanced") {
+        activeTab = "advanced";
+      }
     }
   }
 
@@ -262,9 +272,13 @@
     applyingUpdate = true;
     try {
       await applyDownloadedAppUpdate();
-    } catch {
+    } catch (e) {
       applyingUpdate = false;
-      updateDismissed = true;
+      pushToast({
+        tone: "warning",
+        title: "Installation impossible",
+        message: normalizeAppError(e).message,
+      });
     }
   }
 
@@ -274,8 +288,13 @@
     showCloseModal = false;
     try {
       await closeAppNow(stopStackAndDocker);
-    } catch {
+    } catch (e) {
       closingBusy = false;
+      pushToast({
+        tone: "warning",
+        title: "Fermeture interrompue",
+        message: normalizeAppError(e).message,
+      });
     }
   }
 
@@ -301,7 +320,7 @@
   }
 
   async function runBackgroundAutoUpdateCheck() {
-    if (snapshot?.settings.ianseoAutoUpdate === false) return;
+    if (snapshot?.autoUpdateApp === false) return;
     try {
       const info = await checkAppUpdate();
       if (info.status === "ready") {
@@ -311,11 +330,9 @@
       if (info.status !== "available") return;
       availableUpdate = info;
 
-      if (snapshot?.autoUpdateApp !== false) {
-        const ready = await downloadAppUpdate();
-        if (ready.status === "ready") {
-          availableUpdate = ready;
-        }
+      const ready = await downloadAppUpdate();
+      if (ready.status === "ready") {
+        availableUpdate = ready;
       }
     } catch {
       updateProgress = null;
@@ -379,13 +396,7 @@
       }
       globalProgress = ev;
       if (ev.detailLine) {
-        const hasTs =
-          /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(ev.detailLine) ||
-          /^\[?\d{2}:\d{2}:\d{2}\]?\s/.test(ev.detailLine);
-        const entry = hasTs
-          ? ev.detailLine
-          : `${new Date().toTimeString().slice(0, 8)} ${ev.detailLine}`;
-        globalDetailLines = [...globalDetailLines.slice(-149), entry];
+        globalDetailLines = [...globalDetailLines.slice(-149), prefixTimestamp(ev.detailLine)];
       }
     }).then((fn) => {
       unlistenProgress = fn;
@@ -422,8 +433,8 @@
       if (document.hidden || !snapshot || showWizard) return;
       pollTick += 1;
       // Poll every 2.5s while an operation is active so completion is detected promptly,
-      // and every 7.5s when idle.
-      if (snapshot.activeOperation !== null || pollTick % 3 === 0) {
+      // and every 12.5s when idle.
+      if (snapshot.activeOperation !== null || pollTick % 5 === 0) {
         refreshSnapshot();
       }
     }, 2500);
@@ -629,8 +640,6 @@
               {snapshot}
               onRefresh={refreshSnapshot}
               onOpenLogs={() => openAdvancedSection("logs")}
-              onOpenNetworkSettings={() => openSettingsSection("network")}
-              onOpenSecuritySettings={() => openSettingsSection("database")}
               onNotifyDone={notifyOperationDone}
             />
           {:else if activeTab === "backups"}
@@ -915,9 +924,11 @@
     <main class="main-container">
       {#if loading}
         <div class="card" style="text-align: center; padding: 48px 24px;">
+          <h1 style="font-size: 1.25rem; margin-bottom: 6px;">Ianseo Docker</h1>
           <p style="font-weight: 600;">Chargement d’Ianseo…</p>
         </div>
       {:else if initError}
+        <h1 class="sr-only">Ianseo Docker — Erreur d’initialisation</h1>
         <ErrorCard error={initError} onRetry={refreshSnapshot} />
       {:else if snapshot && showWizard}
         <Wizard
@@ -938,6 +949,7 @@
       role="dialog"
       aria-modal="true"
       aria-labelledby="close-modal-title"
+      {@attach focusTrap}
     >
       <div class="modal-header">
         <h2 id="close-modal-title" style="font-size: 1.15rem;">Ianseo est encore ouvert</h2>

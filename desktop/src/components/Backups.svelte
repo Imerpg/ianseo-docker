@@ -20,6 +20,8 @@
   import ErrorCard from "./ErrorCard.svelte";
   import Icon from "./Icon.svelte";
   import InfoTip from "./InfoTip.svelte";
+  import { formatSize, formatSizeDisplay } from "../lib/format";
+  import { pushToast } from "../lib/toasts.svelte";
 
   interface Props {
     snapshot: DashboardSnapshot;
@@ -158,10 +160,40 @@
     }
   });
 
-  function formatSize(bytes: number): string {
-    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
-    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
-    return `${bytes} o`;
+  function handleRadioKeydown(
+    event: KeyboardEvent,
+    currentIndex: number,
+    count: number,
+    onSelect: (nextIndex: number) => void,
+  ) {
+    let next: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      next = (currentIndex + 1) % count;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      next = (currentIndex - 1 + count) % count;
+    } else if (event.key === "Home") {
+      next = 0;
+    } else if (event.key === "End") {
+      next = count - 1;
+    }
+    if (next === null) return;
+    event.preventDefault();
+    onSelect(next);
+    const group = (event.currentTarget as HTMLElement | null)?.closest('[role="radiogroup"]');
+    const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)');
+    radios?.[next]?.focus();
+  }
+
+  async function openBackupFolder(path: string) {
+    try {
+      await openLocalFolder(path);
+    } catch (e) {
+      pushToast({
+        tone: "warning",
+        title: "Ouverture du dossier impossible",
+        message: normalizeAppError(e).message,
+      });
+    }
   }
 
   function formatDurationLabel(enabled: boolean, seconds: number): string {
@@ -327,7 +359,7 @@
     if (overview.liveStatus && overview.liveStatus.competitions.length > 0) {
       for (const row of overview.liveStatus.competitions) {
         const localFile = localByCode.get(row.code);
-        const rawSize = row.sizeDisplay && row.sizeDisplay !== "-" ? row.sizeDisplay : null;
+        const rawSize = formatSizeDisplay(row.sizeDisplay);
         const sizeDisplay =
           rawSize ?? (localFile ? formatSize(localFile.sizeBytes) : null);
         const modifiedDate = localFile
@@ -666,6 +698,7 @@
     <div class="title-row">
       <h1 style="font-size: 1.35rem;">Sauvegardes</h1>
       <InfoTip
+        label="Aide : Sauvegardes"
         text={`Sauvegarde automatique : ${currentScheduleSummary.toLowerCase()}. Cliquez sur une compétition pour déplier ses anciennes versions et la restaurer. Pour une sauvegarde SQL complète, rendez-vous dans Avancé.`}
       />
     </div>
@@ -705,7 +738,7 @@
           class="icon-btn icon-btn--sm"
           aria-label="Ouvrir le dossier des sauvegardes"
           title="Ouvrir le dossier"
-          onclick={() => openLocalFolder(overview!.backupRoot)}
+          onclick={() => openBackupFolder(overview!.backupRoot)}
         >
           <Icon name="folder" size={15} />
         </button>
@@ -737,6 +770,7 @@
     <Icon name="clock" size={17} />
     <h2 style="font-size: 1.05rem;">Fréquence des sauvegardes automatiques</h2>
     <InfoTip
+      label="Aide : Fréquence des sauvegardes"
       text="Définit l’intervalle auquel Ianseo enregistre automatiquement les compétitions modifiées, ainsi que le nombre d’anciennes versions conservées par compétition."
     />
   </div>
@@ -747,7 +781,10 @@
       <div class="seg-row__main">
         <div class="title-row">
           <span class="seg-row__label">Sauvegarde automatique</span>
-          <InfoTip text="Enregistre automatiquement les compétitions (.ianseo) modifiées." />
+          <InfoTip
+            label="Aide : Sauvegarde automatique"
+            text="Enregistre automatiquement les compétitions (.ianseo) modifiées."
+          />
         </div>
 
         <div class="seg-track" role="radiogroup" aria-label="Activer la sauvegarde automatique">
@@ -755,9 +792,14 @@
             type="button"
             role="radio"
             aria-checked={!backupEnabled}
+            tabindex={!backupEnabled ? 0 : -1}
             class={["seg-btn", !backupEnabled && "seg-btn--active"]}
             disabled={isBusy}
             onclick={() => (backupEnabled = false)}
+            onkeydown={(e) =>
+              handleRadioKeydown(e, 0, 2, (next) => {
+                backupEnabled = next === 1;
+              })}
           >
             Désactivée
           </button>
@@ -765,9 +807,14 @@
             type="button"
             role="radio"
             aria-checked={backupEnabled}
+            tabindex={backupEnabled ? 0 : -1}
             class={["seg-btn", backupEnabled && "seg-btn--active"]}
             disabled={isBusy}
             onclick={() => (backupEnabled = true)}
+            onkeydown={(e) =>
+              handleRadioKeydown(e, 1, 2, (next) => {
+                backupEnabled = next === 1;
+              })}
           >
             Activée
           </button>
@@ -781,6 +828,7 @@
         <div class="title-row">
           <span class="seg-row__label">Intervalle</span>
           <InfoTip
+            label="Aide : Intervalle de sauvegarde"
             text="Fréquence entre deux sauvegardes automatiques. Choisissez Personnalisé pour définir une durée précise ou 0 (sauvegarde à l’arrêt uniquement)."
           />
         </div>
@@ -791,9 +839,14 @@
               type="button"
               role="radio"
               aria-checked={idx === intervalStepIndex}
+              tabindex={idx === intervalStepIndex ? 0 : -1}
               class={["seg-btn", idx === intervalStepIndex && "seg-btn--active"]}
               disabled={!backupEnabled || isBusy}
               onclick={() => selectIntervalStep(idx)}
+              onkeydown={(e) =>
+                handleRadioKeydown(e, idx, INTERVAL_STEPS.length, (next) =>
+                  selectIntervalStep(next),
+                )}
             >
               {step.label}
             </button>
@@ -841,6 +894,7 @@
         <div class="title-row">
           <span class="seg-row__label">Versions conservées</span>
           <InfoTip
+            label="Aide : Versions conservées"
             text="Nombre d’anciennes copies conservées par compétition dans l’historique (0 = désactivé, max 200)."
           />
         </div>
@@ -851,9 +905,12 @@
               type="button"
               role="radio"
               aria-checked={idx === keepStepIndex}
+              tabindex={idx === keepStepIndex ? 0 : -1}
               class={["seg-btn", idx === keepStepIndex && "seg-btn--active"]}
               disabled={!backupEnabled || isBusy}
               onclick={() => selectKeepStep(idx)}
+              onkeydown={(e) =>
+                handleRadioKeydown(e, idx, KEEP_STEPS.length, (next) => selectKeepStep(next))}
             >
               {step.label}
             </button>
@@ -903,7 +960,7 @@
             disabled={isBusy}
             onclick={() => handleSaveSchedule(false)}
           >
-            Enregistrer sans redémarrer
+            Enregistrer uniquement
           </button>
         {/if}
         <button
@@ -931,6 +988,7 @@
     <div class="title-row">
       <h2 style="font-size: 1.05rem;">Compétitions</h2>
       <InfoTip
+        label="Aide : Compétitions"
         text="Chaque compétition affiche son état d’enregistrement. Dépliez une ligne pour parcourir ses anciennes sauvegardes et revenir en arrière sans toucher aux autres compétitions."
       />
     </div>
@@ -938,11 +996,10 @@
     {#if overview && counts.all > 0}
       <div class="comp-toolbar__controls">
         {#if counts.deleted > 0 || counts.unsaved > 0}
-          <div class="filter-group" role="tablist" aria-label="Filtrer les compétitions">
+          <div class="filter-group" role="group" aria-label="Filtrer les compétitions">
             <button
               type="button"
-              role="tab"
-              aria-selected={filter === "all"}
+              aria-pressed={filter === "all"}
               class={["filter-pill", filter === "all" && "filter-pill--active"]}
               onclick={() => (filter = "all")}
             >
@@ -951,8 +1008,7 @@
             {#if counts.deleted > 0}
               <button
                 type="button"
-                role="tab"
-                aria-selected={filter === "active"}
+                aria-pressed={filter === "active"}
                 class={["filter-pill", filter === "active" && "filter-pill--active"]}
                 onclick={() => (filter = "active")}
               >
@@ -962,8 +1018,7 @@
             {#if counts.unsaved > 0}
               <button
                 type="button"
-                role="tab"
-                aria-selected={filter === "unsaved"}
+                aria-pressed={filter === "unsaved"}
                 class={["filter-pill", filter === "unsaved" && "filter-pill--active"]}
                 onclick={() => (filter = "unsaved")}
               >
@@ -973,8 +1028,7 @@
             {#if counts.deleted > 0}
               <button
                 type="button"
-                role="tab"
-                aria-selected={filter === "deleted"}
+                aria-pressed={filter === "deleted"}
                 class={["filter-pill", filter === "deleted" && "filter-pill--active"]}
                 onclick={() => (filter = "deleted")}
               >

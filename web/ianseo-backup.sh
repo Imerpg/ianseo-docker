@@ -50,6 +50,7 @@ Options:
   --reason=LABEL     (export) Tag history snapshot filename and logs
   --code=CODE        (export) Target a single competition code in MySQL
   --file=NAME.ianseo (import) Target a single archive inside /backups/competitions/
+  --json             (status) Emit machine-readable JSON output
   -h, --help         Show this help message
 EOF
 }
