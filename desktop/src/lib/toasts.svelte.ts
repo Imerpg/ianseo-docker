@@ -6,7 +6,7 @@ export interface ToastItem {
   title?: string;
   message: string;
   actionLabel?: string;
-  onAction?: () => void;
+  onAction?: (id: number) => void;
   persistent?: boolean;
 }
 
@@ -15,9 +15,10 @@ export interface ToastInput {
   title?: string;
   message: string;
   actionLabel?: string;
-  onAction?: () => void;
+  onAction?: (id: number) => void;
   persistent?: boolean;
   durationMs?: number;
+  details?: string[];
 }
 
 export interface ToastHistoryEntry {
@@ -151,6 +152,7 @@ export function pushToast(input: ToastInput): number {
     tone: input.tone,
     title: input.title,
     message: input.message,
+    details: input.details,
   });
 
   const toast: ToastItem = {
@@ -162,10 +164,10 @@ export function pushToast(input: ToastInput): number {
     onAction: input.onAction,
     persistent: input.persistent,
   };
-  items = [...items.slice(-4), toast];
+  items = [...items.slice(-3), toast];
 
   if (!input.persistent) {
-    const delay = input.durationMs ?? 5500;
+    const delay = input.durationMs ?? 4500;
     const timer = window.setTimeout(() => {
       dismissToast(id);
     }, delay);

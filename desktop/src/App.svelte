@@ -30,11 +30,10 @@
   import Dashboard from "./components/Dashboard.svelte";
   import ErrorCard from "./components/ErrorCard.svelte";
   import Icon, { type IconName } from "./components/Icon.svelte";
-  import OperationToast from "./components/OperationToast.svelte";
   import Settings, { type SettingsSection } from "./components/Settings.svelte";
   import Update from "./components/Update.svelte";
   import Wizard from "./components/Wizard.svelte";
-  import { dismissToast, getToasts, recordNotification } from "./lib/toasts.svelte";
+  import { dismissToast, getToasts, pushToast, recordNotification, type ToastTone } from "./lib/toasts.svelte";
 
   type ActiveTab = "dashboard" | "backups" | "update" | "app" | "advanced" | "settings";
   type ThemeChoice = "system" | "light" | "dark";
@@ -79,12 +78,11 @@
   let applyingUpdate = $state(false);
   let appInfoPopupVisible = $state(false);
 
-  // Global bottom-right progress & live console popup
+  // Live operation progress & ActivityCenter handle
   let globalProgress = $state<ProgressEvent | null>(null);
   let globalDetailLines = $state<string[]>([]);
-  let globalDoneMessage = $state<string | null>(null);
-  let toastAutoHideTimer: number | null = null;
   let securityWarningDismissed = $state(false);
+  let activityCenterRef = $state<{ openOn: (target?: number | "live" | null) => void } | null>(null);
 
   // Single-button theme cycler with popup label
   let theme = $state<ThemeChoice>("system");
@@ -208,22 +206,23 @@
 
   let refreshInFlight = false;
 
+  function toastIcon(tone: ToastTone): IconName {
+    if (tone === "success") return "check-circle";
+    if (tone === "warning") return "alert";
+    return "info";
+  }
+
   function notifyOperationDone(message: string) {
-    globalDoneMessage = message;
+    const details = globalDetailLines.length > 0 ? [...globalDetailLines] : undefined;
     globalProgress = null;
-    recordNotification({
+    pushToast({
       tone: "success",
       message,
-      details: globalDetailLines.length > 0 ? [...globalDetailLines] : undefined,
+      details,
+      actionLabel: details ? "Voir" : undefined,
+      onAction: details ? (id) => activityCenterRef?.openOn(id) : undefined,
     });
     refreshSnapshot();
-    if (toastAutoHideTimer !== null) window.clearTimeout(toastAutoHideTimer);
-    toastAutoHideTimer = window.setTimeout(() => {
-      if (snapshot?.activeOperation === null) {
-        globalDoneMessage = null;
-      }
-      toastAutoHideTimer = null;
-    }, 5000);
   }
 
   function openSettingsSection(section: SettingsSection) {
@@ -376,7 +375,6 @@
     onStackProgress((ev) => {
       if (ev.operation !== lastOpName) {
         globalDetailLines = [];
-        globalDoneMessage = null;
         lastOpName = ev.operation;
       }
       globalProgress = ev;
@@ -433,7 +431,6 @@
     return () => {
       window.clearInterval(timer);
       if (themePopupTimer !== null) window.clearTimeout(themePopupTimer);
-      if (toastAutoHideTimer !== null) window.clearTimeout(toastAutoHideTimer);
       unlistenProgress?.();
       unlistenUpdate?.();
       unlistenClosing?.();
@@ -559,6 +556,7 @@
 
         <!-- Centre d'activité style Arcane -->
         <ActivityCenter
+          bind:this={activityCenterRef}
           activeOperation={snapshot.activeOperation}
           progress={globalProgress}
           detailLines={globalDetailLines}
@@ -682,203 +680,210 @@
 
     <div class="toast-stack" aria-label="Notifications">
       {#if closingMessage}
-        <aside class="toast toast--info" role="status" aria-live="polite">
-          <div class="toast__row">
-            <div class="toast__content">
-              <span class="toast__dot"></span>
-              <div class="toast__text">
-                <span class="toast__title">{closingMessage}</span>
-              </div>
-            </div>
+        <div class="sonner-toast sonner-toast--info" role="status" aria-live="polite">
+          <span class="activity-glyph activity-glyph--info">
+            <Icon name="info" size={14} />
+          </span>
+          <div class="sonner-toast__body">
+            <span class="sonner-toast__title">{closingMessage}</span>
           </div>
-        </aside>
+        </div>
       {/if}
 
       {#if dockerClosedAndLaunchable && !dockerPromptDismissed && !closingMessage}
-        <aside class="toast toast--warning" role="status" aria-live="polite">
-          <div class="toast__row">
-            <div class="toast__content">
-              <span class="toast__dot"></span>
-              <div class="toast__text">
-                {#if autoStartingDocker}
-                  <span class="toast__title">Ouverture du moteur Docker…</span>
-                  <span class="toast__msg">Patientez un instant.</span>
-                {:else}
-                  <span class="toast__title">Le moteur Docker n’est pas ouvert</span>
-                  <label class="checkbox-row" style="margin-top: 5px; font-size: 0.8rem;">
-                    <input type="checkbox" bind:checked={rememberDockerConsent} />
-                    <span>L’ouvrir automatiquement au lancement</span>
-                  </label>
-                  {#if dockerStartError}
-                    <div style="color: var(--danger-ink); margin-top: 4px; font-weight: 600;">
-                      {dockerStartError}
-                    </div>
-                  {/if}
+        <div class="sonner-toast sonner-toast--warning sonner-toast--rich" role="status" aria-live="polite">
+          <div class="sonner-toast__top">
+            <span class="activity-glyph activity-glyph--warning">
+              <Icon name="alert" size={14} />
+            </span>
+            <div class="sonner-toast__body">
+              {#if autoStartingDocker}
+                <span class="sonner-toast__title">Ouverture du moteur Docker…</span>
+                <span class="sonner-toast__desc">Patientez un instant.</span>
+              {:else}
+                <span class="sonner-toast__title">Moteur Docker fermé</span>
+                <label class="checkbox-row" style="margin-top: 4px; font-size: 0.78rem;">
+                  <input type="checkbox" bind:checked={rememberDockerConsent} />
+                  <span>L’ouvrir automatiquement</span>
+                </label>
+                {#if dockerStartError}
+                  <span class="sonner-toast__desc" style="color: var(--danger-ink); font-weight: 600;">
+                    {dockerStartError}
+                  </span>
                 {/if}
-              </div>
+              {/if}
             </div>
             {#if !autoStartingDocker}
               <button
                 type="button"
-                class="icon-btn icon-btn--xs"
+                class="sonner-toast__close"
                 aria-label="Fermer la notification"
                 title="Plus tard"
                 onclick={() => (dockerPromptDismissed = true)}
               >
-                <Icon name="x" size={14} />
+                <Icon name="x" size={13} />
               </button>
             {/if}
           </div>
           {#if !autoStartingDocker}
-            <div class="toast__actions">
+            <div class="sonner-toast__footer">
               <button
                 type="button"
-                class="btn btn-primary btn--sm"
+                class="sonner-toast__btn sonner-toast__btn--primary"
                 onclick={() => startDockerAndPoll(rememberDockerConsent)}
               >
-                Ouvrir maintenant
+                Ouvrir Docker
               </button>
             </div>
           {/if}
-        </aside>
+        </div>
       {/if}
 
       {#if snapshot.securityWarnings.highRisk && !securityWarningDismissed}
-        <aside class="toast toast--warning" role="alert">
-          <div class="toast__row">
-            <div class="toast__content">
-              <span class="toast__dot"></span>
-              <div class="toast__text">
-                <span class="toast__title">Mots de passe par défaut sur le réseau</span>
-                <span class="toast__msg">Personnalisez-les avant une compétition sur Wi-Fi partagé.</span>
-              </div>
-            </div>
-            <button
-              type="button"
-              class="icon-btn icon-btn--xs"
-              aria-label="Fermer l’alerte sécurité"
-              title="Masquer"
-              onclick={() => (securityWarningDismissed = true)}
-            >
-              <Icon name="x" size={14} />
-            </button>
+        <div class="sonner-toast sonner-toast--warning" role="alert">
+          <span class="activity-glyph activity-glyph--warning">
+            <Icon name="lock" size={14} />
+          </span>
+          <div class="sonner-toast__body">
+            <span class="sonner-toast__title">Mots de passe par défaut</span>
+            <span class="sonner-toast__desc">À personnaliser avant un Wi-Fi partagé.</span>
           </div>
-          <div class="toast__actions">
-            <button
-              type="button"
-              class="btn btn-secondary btn--sm"
-              onclick={() => {
-                securityWarningDismissed = true;
-                openSettingsSection("database");
-              }}
-            >
-              Sécuriser maintenant
-            </button>
-          </div>
-        </aside>
+          <button
+            type="button"
+            class="sonner-toast__btn"
+            onclick={() => {
+              securityWarningDismissed = true;
+              openSettingsSection("database");
+            }}
+          >
+            Sécuriser
+          </button>
+          <button
+            type="button"
+            class="sonner-toast__close"
+            aria-label="Fermer l’alerte sécurité"
+            title="Masquer"
+            onclick={() => (securityWarningDismissed = true)}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </div>
       {/if}
 
       {#if updateProgress?.stage === "downloading"}
-        <aside class="toast toast--info" role="status" aria-live="polite">
-          <div class="toast__row">
-            <div class="toast__content">
-              <span class="toast__dot"></span>
-              <div class="toast__text">
-                <span class="toast__title">Mise à jour v{updateProgress.version} ({updateProgress.percent} %)</span>
-                <span class="toast__msg">Téléchargement en arrière-plan — Ianseo reste actif.</span>
-              </div>
-            </div>
+        <div class="sonner-toast sonner-toast--info sonner-toast--progress" role="status" aria-live="polite">
+          <span class="activity-glyph activity-glyph--running">
+            <Icon name="download" size={14} />
+          </span>
+          <div class="sonner-toast__body">
+            <span class="sonner-toast__title">Mise à jour v{updateProgress.version}</span>
+            <span class="sonner-toast__desc">Téléchargement en arrière-plan…</span>
           </div>
-        </aside>
+          <span class="sonner-toast__pct tabular">{updateProgress.percent} %</span>
+          <div class="sonner-toast__bar">
+            <div class="sonner-toast__bar-fill" style="width: {updateProgress.percent}%;"></div>
+          </div>
+        </div>
       {/if}
 
       {#if availableUpdate?.status === "ready" && availableUpdate.availableVersion && !updateDismissed}
-        <aside class="toast toast--info" role="status" aria-live="polite">
-          <div class="toast__row">
-            <div class="toast__content">
-              <span class="toast__dot"></span>
-              <div class="toast__text">
-                <span class="toast__title">Mise à jour v{availableUpdate.availableVersion} prête</span>
-                <span class="toast__msg">Vos compétitions restent actives.</span>
-              </div>
-            </div>
-            <button
-              type="button"
-              class="icon-btn icon-btn--xs"
-              aria-label="Fermer la notification de mise à jour"
-              title="Plus tard"
-              disabled={applyingUpdate}
-              onclick={() => (updateDismissed = true)}
-            >
-              <Icon name="x" size={14} />
-            </button>
+        <div class="sonner-toast sonner-toast--info" role="status" aria-live="polite">
+          <span class="activity-glyph activity-glyph--info">
+            <Icon name="update" size={14} />
+          </span>
+          <div class="sonner-toast__body">
+            <span class="sonner-toast__title">Mise à jour v{availableUpdate.availableVersion} prête</span>
+            <span class="sonner-toast__desc">Vos compétitions restent actives.</span>
           </div>
-          <div class="toast__actions">
-            <button
-              type="button"
-              class="btn btn-primary btn--sm"
-              disabled={applyingUpdate || snapshot.activeOperation !== null}
-              onclick={applyReadyUpdateNow}
-            >
-              {applyingUpdate ? "Installation…" : "Redémarrer"}
-            </button>
-          </div>
-        </aside>
+          <button
+            type="button"
+            class="sonner-toast__btn sonner-toast__btn--primary"
+            disabled={applyingUpdate || snapshot.activeOperation !== null}
+            onclick={applyReadyUpdateNow}
+          >
+            {applyingUpdate ? "…" : "Redémarrer"}
+          </button>
+          <button
+            type="button"
+            class="sonner-toast__close"
+            aria-label="Fermer la notification de mise à jour"
+            title="Plus tard"
+            disabled={applyingUpdate}
+            onclick={() => (updateDismissed = true)}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </div>
       {/if}
 
       {#each getToasts() as toast (toast.id)}
-        <aside
-          class={["toast", `toast--${toast.tone}`]}
+        <div
+          class={["sonner-toast", `sonner-toast--${toast.tone}`]}
           role={toast.tone === "warning" ? "alert" : "status"}
           aria-live="polite"
         >
-          <div class="toast__row">
-            <div class="toast__content">
-              <span class="toast__dot"></span>
-              <div class="toast__text">
-                {#if toast.title}
-                  <span class="toast__title">{toast.title}</span>
-                {/if}
-                <span class={toast.title ? "toast__msg" : "toast__title"}>{toast.message}</span>
-              </div>
-            </div>
-            <button
-              type="button"
-              class="icon-btn icon-btn--xs"
-              aria-label="Fermer la notification"
-              title="Fermer"
-              onclick={() => dismissToast(toast.id)}
-            >
-              <Icon name="x" size={14} />
-            </button>
+          <span class={["activity-glyph", `activity-glyph--${toast.tone}`]}>
+            <Icon name={toastIcon(toast.tone)} size={14} />
+          </span>
+          <div class="sonner-toast__body">
+            {#if toast.title}
+              <span class="sonner-toast__title">{toast.title}</span>
+              <span class="sonner-toast__desc">{toast.message}</span>
+            {:else}
+              <span class="sonner-toast__title">{toast.message}</span>
+            {/if}
           </div>
           {#if toast.actionLabel && toast.onAction}
-            <div class="toast__actions">
-              <button
-                type="button"
-                class="btn btn-secondary btn--sm"
-                onclick={() => {
-                  toast.onAction?.();
-                  dismissToast(toast.id);
-                }}
-              >
-                {toast.actionLabel}
-              </button>
-            </div>
+            <button
+              type="button"
+              class="sonner-toast__btn"
+              onclick={() => {
+                toast.onAction?.(toast.id);
+                dismissToast(toast.id);
+              }}
+            >
+              {toast.actionLabel}
+            </button>
           {/if}
-        </aside>
+          <button
+            type="button"
+            class="sonner-toast__close"
+            aria-label="Fermer la notification"
+            title="Fermer"
+            onclick={() => dismissToast(toast.id)}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </div>
       {/each}
 
-      <OperationToast
-        activeOperation={snapshot.activeOperation}
-        progress={globalProgress}
-        detailLines={globalDetailLines}
-        doneMessage={globalDoneMessage}
-        onDismiss={() => {
-          globalDoneMessage = null;
-          globalProgress = null;
-        }}
-      />
+      {#if snapshot.activeOperation}
+        <button
+          type="button"
+          class="sonner-toast sonner-toast--info sonner-toast--progress sonner-toast--clickable"
+          aria-label="Voir l’opération en cours dans le centre d’activité"
+          onclick={() => activityCenterRef?.openOn("live")}
+        >
+          <span class="activity-glyph activity-glyph--running">
+            <Icon name="activity" size={14} />
+          </span>
+          <span class="sonner-toast__body">
+            <span class="sonner-toast__title">
+              {globalProgress?.label ?? snapshot.activeOperation.label}
+            </span>
+          </span>
+          {#if globalProgress}
+            <span class="sonner-toast__pct tabular">{globalProgress.percent} %</span>
+          {/if}
+          <span class="sonner-toast__bar" aria-hidden="true">
+            {#if globalProgress}
+              <span class="sonner-toast__bar-fill" style="width: {globalProgress.percent}%;"></span>
+            {:else}
+              <span class="sonner-toast__bar-fill sonner-toast__bar-fill--indeterminate"></span>
+            {/if}
+          </span>
+        </button>
+      {/if}
     </div>
   {:else}
     <header class="topbar">

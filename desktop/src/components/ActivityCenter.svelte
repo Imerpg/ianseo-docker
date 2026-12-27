@@ -133,6 +133,14 @@
     markHistoryRead();
   }
 
+  export function openOn(target: number | "live" | null = null) {
+    nowTick = Date.now();
+    open = true;
+    expanded = false;
+    focusedId = target;
+    markHistoryRead();
+  }
+
   function closeAll() {
     open = false;
     expanded = false;
@@ -154,6 +162,7 @@
     const target = event.target as Node | null;
     if (!target) return;
     if (trayEl?.contains(target) || triggerEl?.contains(target)) return;
+    if (target instanceof Element && target.closest(".toast-stack")) return;
     closeAll();
   }
 
