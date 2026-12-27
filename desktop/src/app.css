@@ -1025,6 +1025,11 @@ select {
   right: 0;
 }
 
+.infotip__popover--up {
+  top: auto;
+  bottom: calc(100% + 7px);
+}
+
 /* ==========================================================================
    Toasts compacts style Arcane / Sonner (en bas à droite)
    ========================================================================== */
@@ -1835,12 +1840,58 @@ select {
   font-family: var(--font-mono);
   font-size: 0.78rem;
   line-height: 1.48;
+  scrollbar-width: thin;
+  scrollbar-color: #334155 transparent;
+}
+
+.log-viewport::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.log-viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.log-viewport::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 999px;
+}
+
+.log-viewport::-webkit-scrollbar-thumb:hover {
+  background: #475569;
 }
 
 .log-viewport--embedded {
   height: auto;
   padding: 8px 10px;
   font-size: 0.76rem;
+}
+
+.log-viewport--compact {
+  padding: 7px 8px;
+  font-size: 0.73rem;
+  line-height: 1.44;
+}
+
+.log-viewport--compact .log-row {
+  gap: 6px;
+  padding: 2.5px 4px;
+}
+
+.log-viewport--compact .log-lvl {
+  min-width: 44px;
+  font-size: 0.66rem;
+  padding: 1px 4px;
+}
+
+.log-viewport--compact .log-svc {
+  font-size: 0.66rem;
+  padding: 1px 4px;
+}
+
+.log-viewport--compact .log-ts {
+  font-size: 0.7rem;
 }
 
 .log-empty {
@@ -2364,7 +2415,34 @@ select {
 .activity-detail__console-block {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
+}
+
+.activity-detail__console-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.activity-detail__copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.activity-detail__copy:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
 }
 
 /* Panneau latéral étendu sur le bord droit (Inspector) */
@@ -2884,7 +2962,6 @@ select {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
-  overflow: hidden;
 }
 
 .pref-row {
