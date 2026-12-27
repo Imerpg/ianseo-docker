@@ -389,36 +389,44 @@ function compute_db_tables_checksum(bool $refresh = false): string
     if (!$refresh && $cached !== null) {
         return $cached;
     }
-    $tables = [];
-    $q = @safe_r_sql('SHOW TABLES');
-    if (!$q) {
-        $cached = '';
-        return $cached;
-    }
-    while ($row = @safe_fetch_row($q)) {
-        if (isset($row[0]) && is_string($row[0]) && preg_match('/^[A-Za-z0-9_]+$/', $row[0])) {
-            $tables[] = '`' . $row[0] . '`';
+    try {
+        $tables = [];
+        $q = @safe_r_sql(
+            "SELECT TABLE_NAME AS table_name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'"
+        );
+        if (!$q) {
+            $cached = '';
+            return $cached;
         }
-    }
-    if (count($tables) === 0) {
+        while ($row = @safe_fetch($q)) {
+            $name = isset($row->table_name) ? (string) $row->table_name : '';
+            if ($name !== '' && preg_match('/^[A-Za-z0-9_]+$/', $name)) {
+                $tables[] = '`' . $name . '`';
+            }
+        }
+        if (count($tables) === 0) {
+            $cached = '';
+            return $cached;
+        }
+        sort($tables, SORT_STRING);
+        $cq = @safe_r_sql('CHECKSUM TABLE ' . implode(', ', $tables));
+        if (!$cq) {
+            $cached = '';
+            return $cached;
+        }
+        $parts = [];
+        while ($r = @safe_fetch($cq)) {
+            $tbl = (string) ($r->Table ?? '');
+            $chk = ($r->Checksum ?? null) === null ? 'NULL' : (string) $r->Checksum;
+            $parts[] = $tbl . '=' . $chk;
+        }
+        sort($parts, SORT_STRING);
+        $cached = count($parts) > 0 ? hash('sha256', implode("\n", $parts)) : '';
+        return $cached;
+    } catch (Throwable $e) {
         $cached = '';
         return $cached;
     }
-    sort($tables, SORT_STRING);
-    $cq = @safe_r_sql('CHECKSUM TABLE ' . implode(', ', $tables));
-    if (!$cq) {
-        $cached = '';
-        return $cached;
-    }
-    $parts = [];
-    while ($r = @safe_fetch($cq)) {
-        $tbl = (string) ($r->Table ?? '');
-        $chk = $r->Checksum === null ? 'NULL' : (string) $r->Checksum;
-        $parts[] = $tbl . '=' . $chk;
-    }
-    sort($parts, SORT_STRING);
-    $cached = count($parts) > 0 ? hash('sha256', implode("\n", $parts)) : '';
-    return $cached;
 }
 
 // ------------------------------------------------------------
@@ -624,6 +632,7 @@ if ($command === 'import') {
     $skipped = 0;
     $errors = 0;
     $stateDirty = false;
+    $importedCodes = [];
 
     // Inspect all .ianseo files first and resolve any duplicate ToCode deterministically
     /** @var array<string, array{path:string,mtime:int,to_code:string,to_name:string,to_db_version:string}> $candidates */
@@ -758,11 +767,12 @@ if ($command === 'import') {
                 'file' => $fileName,
                 'file_sha256' => $fileSha,
                 'data_sha256' => $postDataSha,
-                'db_tables_checksum' => compute_db_tables_checksum(true),
+                'db_tables_checksum' => '',
                 'with_pictures' => $withPictures,
                 'updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
                 'last_action' => $existsInDb ? 'reimport' : 'import',
             ];
+            $importedCodes[] = $toCode;
             $stateDirty = true;
 
             if ($existsInDb) {
@@ -779,6 +789,14 @@ if ($command === 'import') {
     }
 
     if ($stateDirty) {
+        if (count($importedCodes) > 0) {
+            $postImportChecksum = compute_db_tables_checksum(true);
+            foreach ($importedCodes as $importedCode) {
+                if (isset($state['competitions'][$importedCode])) {
+                    $state['competitions'][$importedCode]['db_tables_checksum'] = $postImportChecksum;
+                }
+            }
+        }
         if (!save_state($statePath, $state)) {
             $errors++;
         }
