@@ -13,6 +13,7 @@
     saveEnvSettings,
   } from "../lib/api";
   import {
+    MASKED_SECRET,
     normalizeAppError,
     type AppError,
     type BackupOverview,
@@ -517,7 +518,34 @@
 
       <div class="field">
         <label for="sys-upd-pass">Mot de passe développeur (optionnel)</label>
-        <input id="sys-upd-pass" type="password" class="input" bind:value={sysDraft.ianseoUpdatePass} />
+        <div class="input-row">
+          <input
+            id="sys-upd-pass"
+            type="password"
+            class="input"
+            autocomplete="off"
+            placeholder={sysDraft.ianseoUpdatePass === MASKED_SECRET
+              ? "•••••••• (enregistré — saisir pour remplacer)"
+              : ""}
+            value={sysDraft.ianseoUpdatePass === MASKED_SECRET ? "" : sysDraft.ianseoUpdatePass}
+            oninput={(e) => {
+              const v = e.currentTarget.value;
+              sysDraft.ianseoUpdatePass =
+                v === "" && snapshot.settings.ianseoUpdatePass === MASKED_SECRET
+                  ? MASKED_SECRET
+                  : v;
+            }}
+          />
+          {#if sysDraft.ianseoUpdatePass === MASKED_SECRET}
+            <button
+              type="button"
+              class="btn btn-secondary"
+              onclick={() => (sysDraft.ianseoUpdatePass = "")}
+            >
+              Effacer
+            </button>
+          {/if}
+        </div>
       </div>
     </div>
 

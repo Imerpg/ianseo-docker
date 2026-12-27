@@ -9,12 +9,12 @@ const FOCUSABLE_SELECTOR = [
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (el) => !el.hasAttribute("inert") && el.offsetParent !== null,
+    (el) => !el.hasAttribute("inert") && el.getClientRects().length > 0,
   );
 }
 
 /**
- * Svelte action trapping keyboard focus inside a modal dialog (`role="dialog"` + `aria-modal="true"`)
+ * Svelte attachment trapping keyboard focus inside a modal dialog (`role="dialog"` + `aria-modal="true"`)
  * and restoring focus to the triggering element on unmount (WCAG 2.4.3 / WAI-ARIA APG).
  */
 export function focusTrap(node: HTMLElement) {
@@ -22,9 +22,12 @@ export function focusTrap(node: HTMLElement) {
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   const ensureInitialFocus = () => {
+    if (!node.isConnected) return;
     const focusables = getFocusableElements(node);
-    if (focusables.length > 0) {
-      focusables[0].focus();
+    const preferred =
+      focusables.find((el) => el.hasAttribute("autofocus")) ?? focusables[0] ?? null;
+    if (preferred) {
+      preferred.focus();
     } else {
       if (!node.hasAttribute("tabindex")) {
         node.setAttribute("tabindex", "-1");
@@ -36,7 +39,7 @@ export function focusTrap(node: HTMLElement) {
   const rafId = window.requestAnimationFrame(ensureInitialFocus);
 
   function handleKeydown(event: KeyboardEvent) {
-    if (event.key !== "Tab") return;
+    if (event.key !== "Tab" || !node.isConnected) return;
     const focusables = getFocusableElements(node);
     if (focusables.length === 0) {
       event.preventDefault();
@@ -59,11 +62,11 @@ export function focusTrap(node: HTMLElement) {
     }
   }
 
-  node.addEventListener("keydown", handleKeydown);
+  document.addEventListener("keydown", handleKeydown);
 
   return () => {
     window.cancelAnimationFrame(rafId);
-    node.removeEventListener("keydown", handleKeydown);
+    document.removeEventListener("keydown", handleKeydown);
     if (previouslyFocused && previouslyFocused.isConnected) {
       previouslyFocused.focus();
     }

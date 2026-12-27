@@ -62,8 +62,8 @@ CONFIG_FILE="$INSTALL_DIR/Common/config.inc.php"
 DB_HOST="${DB_HOST:-db}"
 MYSQL_SSL_SKIP="${MYSQL_SSL_SKIP:-1}"
 IANSEO_URL="${IANSEO_URL:-http://localhost/ianseo/Update/index-action.php}"
-if ! [[ "$IANSEO_URL" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?/ianseo/Update/[A-Za-z0-9._/-]*$ ]]; then
-    notify "ERROR" "validation" "IANSEO_URL must target container localhost (/ianseo/Update/...) without special characters"
+if [[ "$IANSEO_URL" == *".."* ]] || ! [[ "$IANSEO_URL" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?/ianseo/Update/[A-Za-z0-9._/-]*$ ]]; then
+    notify "ERROR" "validation" "IANSEO_URL must target container localhost (/ianseo/Update/...) without traversal or special characters"
     exit 1
 fi
 IANSEO_AUTO_UPDATE="${IANSEO_AUTO_UPDATE:-0}"

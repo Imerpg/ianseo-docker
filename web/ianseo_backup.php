@@ -417,11 +417,20 @@ function compute_db_tables_checksum(bool $refresh = false): string
         $parts = [];
         while ($r = @safe_fetch($cq)) {
             $tbl = (string) ($r->Table ?? '');
-            $chk = ($r->Checksum ?? null) === null ? 'NULL' : (string) $r->Checksum;
-            $parts[] = $tbl . '=' . $chk;
+            $chk = $r->Checksum ?? null;
+            if ($tbl === '' || $chk === null || $chk === '') {
+                // Never treat a NULL/missing table checksum as stable; fall back to exact export_tournament()
+                $cached = '';
+                return $cached;
+            }
+            $parts[] = $tbl . '=' . (string) $chk;
+        }
+        if (count($parts) !== count($tables)) {
+            $cached = '';
+            return $cached;
         }
         sort($parts, SORT_STRING);
-        $cached = count($parts) > 0 ? hash('sha256', implode("\n", $parts)) : '';
+        $cached = hash('sha256', implode("\n", $parts));
         return $cached;
     } catch (Throwable $e) {
         $cached = '';

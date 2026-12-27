@@ -229,14 +229,42 @@
     if (needsReveal) {
       const pwds = await ensureRevealedPasswords();
       if (!pwds) return;
-      if (!dbLocked) {
-        if (draft.mysqlPassword === MASKED_SECRET) draft.mysqlPassword = pwds.mysqlPassword;
-        if (draft.mysqlRootPassword === MASKED_SECRET) {
-          draft.mysqlRootPassword = pwds.mysqlRootPassword;
-        }
-      }
     }
     showDbPasswords = true;
+  }
+
+  function displayUnlockedPassword(field: "mysql" | "root"): string {
+    const val = field === "mysql" ? draft.mysqlPassword : draft.mysqlRootPassword;
+    if (val !== MASKED_SECRET) return val;
+    if (showDbPasswords && revealedPasswords) {
+      return field === "mysql"
+        ? revealedPasswords.mysqlPassword
+        : revealedPasswords.mysqlRootPassword;
+    }
+    return "";
+  }
+
+  function handleUnlockedPasswordInput(field: "mysql" | "root", raw: string) {
+    const orig =
+      field === "mysql" ? snapshot.settings.mysqlPassword : snapshot.settings.mysqlRootPassword;
+    const revealed =
+      revealedPasswords === null
+        ? null
+        : field === "mysql"
+          ? revealedPasswords.mysqlPassword
+          : revealedPasswords.mysqlRootPassword;
+    // Empty input when previously masked (and not currently revealed) or matching revealed value -> keep unchanged sentinel
+    let nextVal = raw;
+    if (orig === MASKED_SECRET) {
+      if ((raw === "" && !showDbPasswords) || (revealed !== null && raw === revealed)) {
+        nextVal = MASKED_SECRET;
+      }
+    }
+    if (field === "mysql") {
+      draft.mysqlPassword = nextVal;
+    } else {
+      draft.mysqlRootPassword = nextVal;
+    }
   }
 
   async function copyPasswordField(field: "mysql" | "root") {
@@ -736,7 +764,11 @@
               type={showDbPasswords ? "text" : "password"}
               class="input mono"
               autocomplete="off"
-              bind:value={draft.mysqlPassword}
+              placeholder={draft.mysqlPassword === MASKED_SECRET
+                ? "•••••••• (inchangé — saisir pour remplacer)"
+                : ""}
+              value={displayUnlockedPassword("mysql")}
+              oninput={(e) => handleUnlockedPasswordInput("mysql", e.currentTarget.value)}
             />
           {/if}
           <button
@@ -770,7 +802,11 @@
               type={showDbPasswords ? "text" : "password"}
               class="input mono"
               autocomplete="off"
-              bind:value={draft.mysqlRootPassword}
+              placeholder={draft.mysqlRootPassword === MASKED_SECRET
+                ? "•••••••• (inchangé — saisir pour remplacer)"
+                : ""}
+              value={displayUnlockedPassword("root")}
+              oninput={(e) => handleUnlockedPasswordInput("root", e.currentTarget.value)}
             />
           {/if}
           <button

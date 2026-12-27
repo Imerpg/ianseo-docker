@@ -497,7 +497,23 @@ fn validate_internal_ianseo_url(raw: &str) -> Result<(), String> {
             );
         }
     }
-    if !parsed.path().starts_with("/ianseo/Update/") || parsed.path().contains("..") {
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(
+            "L'URL interne de mise à jour ne doit contenir ni identifiants, ni paramètres de requête, ni fragment."
+                .to_string(),
+        );
+    }
+    let path = parsed.path();
+    if !path.starts_with("/ianseo/Update/")
+        || path.contains("..")
+        || !path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
+    {
         return Err(
             "L'URL interne de mise à jour doit pointer vers /ianseo/Update/ (ex. http://localhost/ianseo/Update/index-action.php)."
                 .to_string(),
@@ -577,6 +593,11 @@ fn validate_identifier(label: &str, value: &str) -> Result<(), String> {
 pub fn validate_password_value(label: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!("{label} ne peut pas être vide."));
+    }
+    if value.contains(MASKED_SECRET) {
+        return Err(format!(
+            "{label} contient le marqueur interne masqué : saisissez un nouveau mot de passe complet."
+        ));
     }
     if let Some(bad) = value.chars().find(|c| FORBIDDEN_ENV_CHARS.contains(c)) {
         return Err(format!(
@@ -1114,10 +1135,25 @@ MYSQL_PASSWORD=oldpass
             "http://localhost/ianseo/Update/../../etc/passwd",
             "http://localhost/ianseo/Update/index.php\"\noutput=/tmp/pwn",
             "http://localhost/ianseo/Update/index.php -o /tmp/pwn",
+            "http://user:pass@localhost/ianseo/Update/index-action.php",
+            "http://localhost/ianseo/Update/index-action.php?foo=bar",
+            "http://localhost/ianseo/Update/index-action.php#frag",
+            "http://localhost/ianseo/Update/%2e%2e/index.php",
         ] {
             s.ianseo_url = bad.to_string();
             assert!(s.validate().is_err(), "expected rejection for: {bad}");
         }
+    }
+
+    #[test]
+    fn password_validator_blocks_masked_secret_sentinel_and_mutations() {
+        assert!(validate_password_value("Mot de passe", MASKED_SECRET).is_err());
+        assert!(validate_password_value("Mot de passe", &format!("{MASKED_SECRET}extra")).is_err());
+        let s = EnvSettings {
+            ianseo_update_pass: format!("{MASKED_SECRET}1"),
+            ..Default::default()
+        };
+        assert!(s.validate().is_err());
     }
 
     #[test]
