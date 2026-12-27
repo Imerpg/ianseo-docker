@@ -191,15 +191,17 @@
       {#if !embedded}
         <h1 style="font-size: 1.35rem;">Journaux en direct</h1>
       {/if}
-      <span class={["badge", streaming && !paused ? "badge--healthy" : "badge--stopped"]}>
-        <span class="badge__dot"></span>
-        {#if !streaming}
-          Déconnecté
-        {:else if paused}
-          En pause
-        {:else}
-          En direct
-        {/if}
+      <span class="status-dot-item status-dot-item--muted">
+        <span class={["status-dot", streaming && !paused ? "status-dot--healthy" : "status-dot--stopped"]}></span>
+        <span>
+          {#if !streaming}
+            Déconnecté
+          {:else if paused}
+            En pause
+          {:else}
+            En direct
+          {/if}
+        </span>
       </span>
     </div>
 

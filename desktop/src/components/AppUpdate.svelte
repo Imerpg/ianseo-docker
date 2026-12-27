@@ -117,14 +117,14 @@
             v{updateInfo.availableVersion} disponible
           </span>
         {:else if updateInfo?.status === "upToDate"}
-          <span class="badge badge--healthy">
-            <span class="badge__dot"></span>
-            À jour
+          <span class="status-dot-item status-dot-item--muted">
+            <span class="status-dot status-dot--healthy"></span>
+            <span>À jour</span>
           </span>
         {:else if updateInfo?.status === "offline"}
-          <span class="badge badge--stopped">
-            <span class="badge__dot"></span>
-            Hors-ligne
+          <span class="status-dot-item status-dot-item--muted">
+            <span class="status-dot status-dot--stopped"></span>
+            <span>Hors-ligne</span>
           </span>
         {/if}
       </div>

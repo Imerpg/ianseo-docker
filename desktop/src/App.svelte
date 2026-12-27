@@ -33,7 +33,15 @@
   import Settings, { type SettingsSection } from "./components/Settings.svelte";
   import Update from "./components/Update.svelte";
   import Wizard from "./components/Wizard.svelte";
-  import { dismissToast, getToasts } from "./lib/toasts.svelte";
+  import {
+    clearToastHistory,
+    dismissToast,
+    getToastHistory,
+    getToasts,
+    getUnreadHistoryCount,
+    markHistoryRead,
+    recordNotification,
+  } from "./lib/toasts.svelte";
 
   type ActiveTab = "dashboard" | "backups" | "update" | "app" | "advanced" | "settings";
   type ThemeChoice = "system" | "light" | "dark";
@@ -90,6 +98,12 @@
   let themePopupVisible = $state(false);
   let themePopupTimer: number | null = null;
 
+  // Notification / popup history drawer
+  let showHistoryModal = $state(false);
+  let historyPopupVisible = $state(false);
+  let expandedHistoryIds = $state<number[]>([]);
+  const recordedSystemPopups = new Set<string>();
+
   // Docker start consent & safe exit modal
   let closingMessage = $state<string | null>(null);
   let showCloseModal = $state(false);
@@ -117,10 +131,64 @@
     availableUpdate?.status === "ready" || availableUpdate?.status === "available",
   );
 
+  const lifecycleStatus = $derived.by(
+    (): { label: string; tone: "healthy" | "busy" | "error" | "stopped" } => {
+      switch (snapshot?.lifecycle) {
+        case "healthy":
+          return { label: "En ligne", tone: "healthy" };
+        case "building":
+        case "starting":
+        case "updating":
+        case "degraded":
+          return { label: "En cours…", tone: "busy" };
+        case "dockerUnavailable":
+        case "error":
+          return { label: "Erreur", tone: "error" };
+        default:
+          return { label: "Arrêté", tone: "stopped" };
+      }
+    },
+  );
+
+  const wifiActive = $derived(Boolean(snapshot?.securityWarnings.exposedOnLan));
+  const toastHistory = $derived(getToastHistory());
+  const unreadHistoryCount = $derived(getUnreadHistoryCount());
+
   const themeMeta = $derived.by((): { icon: IconName; label: string } => {
     if (theme === "light") return { icon: "sun", label: "Thème : Clair" };
     if (theme === "dark") return { icon: "moon", label: "Thème : Sombre" };
     return { icon: "monitor", label: "Thème : Automatique" };
+  });
+
+  $effect(() => {
+    if (dockerClosedAndLaunchable && !closingMessage && !recordedSystemPopups.has("docker-closed")) {
+      recordedSystemPopups.add("docker-closed");
+      recordNotification({
+        tone: "warning",
+        title: "Le moteur Docker n’est pas ouvert",
+        message: "Ouvrez Docker pour démarrer Ianseo.",
+      });
+    }
+    if (snapshot?.securityWarnings.highRisk && !recordedSystemPopups.has("security-default-pwd")) {
+      recordedSystemPopups.add("security-default-pwd");
+      recordNotification({
+        tone: "warning",
+        title: "Mots de passe par défaut sur le réseau",
+        message: "Personnalisez-les avant une compétition sur Wi-Fi partagé.",
+      });
+    }
+    if (
+      availableUpdate?.status === "ready" &&
+      availableUpdate.availableVersion &&
+      !recordedSystemPopups.has(`app-update:${availableUpdate.availableVersion}`)
+    ) {
+      recordedSystemPopups.add(`app-update:${availableUpdate.availableVersion}`);
+      recordNotification({
+        tone: "info",
+        title: `Mise à jour v${availableUpdate.availableVersion} prête`,
+        message: "Vos compétitions restent actives.",
+      });
+    }
   });
 
   function applyTheme(choice: ThemeChoice) {
@@ -150,11 +218,51 @@
     }, 1800);
   }
 
+  function openHistoryModal() {
+    showHistoryModal = true;
+    markHistoryRead();
+  }
+
+  function toggleHistoryDetails(id: number) {
+    if (expandedHistoryIds.includes(id)) {
+      expandedHistoryIds = expandedHistoryIds.filter((item) => item !== id);
+    } else {
+      expandedHistoryIds = [...expandedHistoryIds, id];
+    }
+  }
+
+  function formatHistoryTimestamp(ts: number): string {
+    const date = new Date(ts);
+    const now = new Date();
+    const isSameDay =
+      date.getFullYear() === now.getFullYear() &&
+      date.getMonth() === now.getMonth() &&
+      date.getDate() === now.getDate();
+    const timePart = new Intl.DateTimeFormat("fr-FR", {
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(date);
+    if (isSameDay) return timePart;
+    const dayPart = new Intl.DateTimeFormat("fr-FR", {
+      day: "numeric",
+      month: "short",
+    }).format(date);
+    return `${dayPart} à ${timePart}`;
+  }
+
   let refreshInFlight = false;
 
   function notifyOperationDone(message: string) {
     globalDoneMessage = message;
     globalProgress = null;
+    recordNotification({
+      tone: "success",
+      message,
+      details: globalDetailLines.length > 0 ? [...globalDetailLines] : undefined,
+    });
+    if (showHistoryModal) {
+      markHistoryRead();
+    }
     refreshSnapshot();
     if (toastAutoHideTimer !== null) window.clearTimeout(toastAutoHideTimer);
     toastAutoHideTimer = window.setTimeout(() => {
@@ -192,8 +300,12 @@
   }
 
   function handleGlobalKeydown(event: KeyboardEvent) {
-    if (event.key === "Escape" && showCloseModal && !closingBusy) {
-      showCloseModal = false;
+    if (event.key === "Escape") {
+      if (showHistoryModal) {
+        showHistoryModal = false;
+      } else if (showCloseModal && !closingBusy) {
+        showCloseModal = false;
+      }
     }
   }
 
@@ -394,6 +506,24 @@
           <span class="sidebar__brand-name">Ianseo Docker</span>
         </div>
 
+        <div class="sidebar__status" aria-label="État du serveur">
+          <span class="status-dot-item">
+            <span class={["status-dot", `status-dot--${lifecycleStatus.tone}`]}></span>
+            <span>{lifecycleStatus.label}</span>
+          </span>
+          <button
+            type="button"
+            class="status-dot-item status-dot-item--link"
+            title={wifiActive
+              ? "Accès Wi-Fi actif — ouvrir les réglages réseau"
+              : "Accès local uniquement — ouvrir les réglages réseau"}
+            onclick={() => openSettingsSection("network")}
+          >
+            <span class={["status-dot", wifiActive ? "status-dot--healthy" : "status-dot--stopped"]}></span>
+            <span>{wifiActive ? "Wi-Fi actif" : "Local"}</span>
+          </button>
+        </div>
+
         <nav class="nav-rail" aria-label="Sections">
           <!-- Pages principales simples -->
           {#each primaryNav as tab}
@@ -478,7 +608,7 @@
           {/if}
         </nav>
 
-        <!-- Pied de sidebar : Thème unifié à gauche, Version + icône (!) « Plus sur l'app » à droite -->
+        <!-- Pied de sidebar : Thème + Historique à gauche, Version + icône (!) « Plus sur l'app » à droite -->
         <div class="sidebar__footer">
           <div class="sidebar__footer-actions">
             <div class="theme-btn-wrap">
@@ -497,6 +627,36 @@
               </button>
               {#if themePopupVisible}
                 <span class="theme-popup" role="status">{themeMeta.label}</span>
+              {/if}
+            </div>
+
+            <div class="theme-btn-wrap">
+              <button
+                type="button"
+                class={[
+                  "icon-btn",
+                  showHistoryModal ? "icon-btn--active" : "icon-btn--ghost",
+                ]}
+                style="position: relative;"
+                aria-label="Historique des notifications"
+                aria-haspopup="dialog"
+                aria-expanded={showHistoryModal}
+                onclick={openHistoryModal}
+                onmouseenter={() => (historyPopupVisible = true)}
+                onmouseleave={() => (historyPopupVisible = false)}
+                onfocus={() => (historyPopupVisible = true)}
+                onblur={() => (historyPopupVisible = false)}
+              >
+                <Icon name="bell" size={18} />
+                {#if unreadHistoryCount > 0}
+                  <span
+                    class="icon-btn__badge"
+                    aria-label={`${unreadHistoryCount} nouvelle(s) notification(s)`}
+                  ></span>
+                {/if}
+              </button>
+              {#if historyPopupVisible}
+                <span class="theme-popup" role="tooltip">Historique des notifications</span>
               {/if}
             </div>
           </div>
@@ -881,6 +1041,100 @@
           Annuler
         </button>
       </div>
+    </div>
+  </div>
+{/if}
+
+{#if showHistoryModal}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="modal-backdrop"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) showHistoryModal = false;
+    }}
+  >
+    <div
+      class="modal-dialog modal-dialog--wide"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="history-modal-title"
+    >
+      <div class="modal-header">
+        <div class="title-row">
+          <Icon name="bell" size={18} />
+          <h2 id="history-modal-title" style="font-size: 1.15rem;">Historique des notifications</h2>
+        </div>
+        <div class="actions-row">
+          {#if toastHistory.length > 0}
+            <button
+              type="button"
+              class="btn btn-secondary btn--sm"
+              onclick={() => {
+                clearToastHistory();
+                expandedHistoryIds = [];
+              }}
+            >
+              <Icon name="trash" size={14} />
+              <span>Effacer</span>
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="icon-btn icon-btn--sm icon-btn--ghost"
+            aria-label="Fermer"
+            onclick={() => (showHistoryModal = false)}
+          >
+            <Icon name="x" size={17} />
+          </button>
+        </div>
+      </div>
+
+      {#if toastHistory.length === 0}
+        <p class="field__hint" style="padding: 18px 0; text-align: center;">
+          Aucune notification enregistrée pour le moment.
+        </p>
+      {:else}
+        <div class="history-list">
+          {#each toastHistory as entry (entry.id)}
+            <div class="history-item">
+              <div class="history-item__row">
+                <span class={["status-dot", `status-dot--${entry.tone === "success" ? "healthy" : entry.tone === "warning" ? "busy" : "info"}`]}></span>
+                <div class="history-item__body">
+                  {#if entry.title}
+                    <div class="history-item__title">{entry.title}</div>
+                  {/if}
+                  <div class={entry.title ? "history-item__msg" : "history-item__title"}>
+                    {entry.message}
+                  </div>
+                </div>
+                <span class="history-item__time tabular">{formatHistoryTimestamp(entry.timestamp)}</span>
+              </div>
+
+              {#if entry.details && entry.details.length > 0}
+                <div class="history-item__details-wrap">
+                  <button
+                    type="button"
+                    class="btn-link"
+                    style="padding: 2px 0; font-size: 0.78rem;"
+                    onclick={() => toggleHistoryDetails(entry.id)}
+                  >
+                    <Icon name="terminal" size={13} />
+                    <span>
+                      {expandedHistoryIds.includes(entry.id)
+                        ? "Masquer la console"
+                        : `Voir les détails (${entry.details.length})`}
+                    </span>
+                  </button>
+                  {#if expandedHistoryIds.includes(entry.id)}
+                    <pre class="op-toast__console">{entry.details.join("\n")}</pre>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
     </div>
   </div>
 {/if}

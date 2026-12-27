@@ -511,19 +511,22 @@
       style="display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px;"
     >
       <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-        <span
-          class={[
-            "badge",
-            selectedModuleIds.size > 0 ? "badge--healthy" : "badge--stopped",
-          ]}
-        >
-          {#if selectedModuleIds.size === 0}
-            Aucun module actif
-          {:else if draft.ianseoModules === "all" || (modulesCatalog.length > 0 && selectedModuleIds.size >= modulesCatalog.length)}
-            Tous activés ({selectedModuleIds.size})
-          {:else}
-            {selectedModuleIds.size} / {modulesCatalog.length} activé{selectedModuleIds.size > 1 ? "s" : ""}
-          {/if}
+        <span class="status-dot-item status-dot-item--muted" style="margin-right: 4px;">
+          <span
+            class={[
+              "status-dot",
+              selectedModuleIds.size > 0 ? "status-dot--healthy" : "status-dot--stopped",
+            ]}
+          ></span>
+          <span>
+            {#if selectedModuleIds.size === 0}
+              Aucun module actif
+            {:else if draft.ianseoModules === "all" || (modulesCatalog.length > 0 && selectedModuleIds.size >= modulesCatalog.length)}
+              Tous activés ({selectedModuleIds.size})
+            {:else}
+              {selectedModuleIds.size} / {modulesCatalog.length} activé{selectedModuleIds.size > 1 ? "s" : ""}
+            {/if}
+          </span>
         </span>
         <button
           type="button"

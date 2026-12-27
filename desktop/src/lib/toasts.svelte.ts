@@ -20,12 +20,111 @@ export interface ToastInput {
   durationMs?: number;
 }
 
-let nextId = 1;
+export interface ToastHistoryEntry {
+  id: number;
+  tone: ToastTone;
+  title?: string;
+  message: string;
+  timestamp: number;
+  details?: string[];
+  read: boolean;
+}
+
+export interface RecordNotificationInput {
+  tone: ToastTone;
+  title?: string;
+  message: string;
+  details?: string[];
+}
+
+const HISTORY_STORAGE_KEY = "ianseo-docker-toast-history";
+const MAX_HISTORY_ENTRIES = 50;
+
+function loadInitialHistory(): ToastHistoryEntry[] {
+  try {
+    const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is ToastHistoryEntry =>
+          item &&
+          typeof item === "object" &&
+          typeof item.id === "number" &&
+          typeof item.message === "string" &&
+          typeof item.timestamp === "number",
+      )
+      .slice(0, MAX_HISTORY_ENTRIES)
+      .map((item) => ({
+        ...item,
+        read: true,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function persistHistory(entries: ToastHistoryEntry[]): void {
+  try {
+    window.localStorage.setItem(
+      HISTORY_STORAGE_KEY,
+      JSON.stringify(entries.slice(0, MAX_HISTORY_ENTRIES)),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+const initialHistory = typeof window !== "undefined" ? loadInitialHistory() : [];
+let nextId = initialHistory.reduce((max, item) => Math.max(max, item.id), 0) + 1;
 const timers = new Map<number, number>();
 let items = $state<ToastItem[]>([]);
+let history = $state<ToastHistoryEntry[]>(initialHistory);
 
 export function getToasts(): ToastItem[] {
   return items;
+}
+
+export function getToastHistory(): ToastHistoryEntry[] {
+  return history;
+}
+
+export function getUnreadHistoryCount(): number {
+  let count = 0;
+  for (const entry of history) {
+    if (!entry.read) count += 1;
+  }
+  return count;
+}
+
+export function markHistoryRead(): void {
+  if (!history.some((e) => !e.read)) return;
+  history = history.map((entry) => (entry.read ? entry : { ...entry, read: true }));
+  persistHistory(history);
+}
+
+export function clearToastHistory(): void {
+  history = [];
+  persistHistory(history);
+}
+
+export function recordNotification(input: RecordNotificationInput): number {
+  const id = nextId++;
+  const trimmedDetails =
+    input.details && input.details.length > 0 ? input.details.slice(-40) : undefined;
+  const entry: ToastHistoryEntry = {
+    id,
+    tone: input.tone,
+    title: input.title,
+    message: input.message,
+    timestamp: Date.now(),
+    details: trimmedDetails,
+    read: false,
+  };
+  history = [entry, ...history].slice(0, MAX_HISTORY_ENTRIES);
+  persistHistory(history);
+  return id;
 }
 
 export function dismissToast(id: number): void {
@@ -48,7 +147,12 @@ export function pushToast(input: ToastInput): number {
     dismissToast(existing.id);
   }
 
-  const id = nextId++;
+  const id = recordNotification({
+    tone: input.tone,
+    title: input.title,
+    message: input.message,
+  });
+
   const toast: ToastItem = {
     id,
     tone: input.tone,

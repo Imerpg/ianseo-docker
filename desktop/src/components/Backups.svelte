@@ -56,13 +56,9 @@
   }
 
   const INTERVAL_PRESETS: { label: string; seconds: number }[] = [
-    { label: "1 min", seconds: 60 },
     { label: "2 min", seconds: 120 },
     { label: "5 min", seconds: 300 },
-    { label: "10 min", seconds: 600 },
     { label: "15 min", seconds: 900 },
-    { label: "30 min", seconds: 1800 },
-    { label: "À l’arrêt seul", seconds: 0 },
   ];
 
   let overview = $state<BackupOverview | null>(null);
@@ -216,34 +212,34 @@
     const dateLabel = formatDateDisplay(date, file.modifiedAt, false);
 
     let tag = "Auto";
-    let tagCls = "badge--stopped";
+    let tagCls = "snapshot-tag--muted";
 
     if (category === "archived") {
       if (file.fileName.startsWith("reset_")) {
         tag = "Avant réinit.";
-        tagCls = "badge--info";
+        tagCls = "snapshot-tag--info";
       } else if (file.fileName.startsWith("pre-sql-restore_")) {
         tag = "Avant SQL";
-        tagCls = "badge--info";
+        tagCls = "snapshot-tag--info";
       } else {
         tag = "Suppression";
-        tagCls = "badge--error";
+        tagCls = "snapshot-tag--danger";
       }
     } else if (base.includes("_manual")) {
       tag = "Manuelle";
-      tagCls = "badge--healthy";
+      tagCls = "snapshot-tag--success";
     } else if (base.includes("_pre-restore")) {
       tag = "Avant restauration";
-      tagCls = "badge--info";
+      tagCls = "snapshot-tag--info";
     } else if (base.includes("_pre-import")) {
       tag = "Avant import";
-      tagCls = "badge--info";
+      tagCls = "snapshot-tag--info";
     } else if (base.includes("_shutdown")) {
       tag = "Arrêt";
-      tagCls = "badge--info";
+      tagCls = "snapshot-tag--muted";
     } else if (base.includes("_replaced")) {
       tag = "Remplacée";
-      tagCls = "badge--stopped";
+      tagCls = "snapshot-tag--muted";
     }
 
     return {
@@ -258,23 +254,28 @@
     };
   }
 
-  function syncBadge(state: string): { label: string; cls: string } {
+  function syncBadge(state: string): {
+    label: string;
+    cls: string;
+    dotTone: "healthy" | "busy" | "info" | "error" | "stopped";
+    isAlert: boolean;
+  } {
     switch (state) {
       case "in-sync":
-        return { label: "Enregistrée", cls: "badge--healthy" };
+        return { label: "Enregistrée", cls: "badge--healthy", dotTone: "healthy", isAlert: false };
       case "db-only":
-        return { label: "Non enregistrée", cls: "badge--busy" };
+        return { label: "Non enregistrée", cls: "badge--busy", dotTone: "busy", isAlert: true };
       case "db-modified":
-        return { label: "Modifiée", cls: "badge--busy" };
+        return { label: "Modifiée", cls: "badge--busy", dotTone: "busy", isAlert: true };
       case "file-modified":
       case "pending-import":
-        return { label: "À importer", cls: "badge--info" };
+        return { label: "À importer", cls: "badge--info", dotTone: "info", isAlert: true };
       case "offline-local":
-        return { label: "Fichier local", cls: "badge--stopped" };
+        return { label: "Fichier local", cls: "badge--stopped", dotTone: "stopped", isAlert: false };
       case "deleted":
-        return { label: "Supprimée", cls: "badge--error" };
+        return { label: "Supprimée", cls: "badge--error", dotTone: "error", isAlert: true };
       default:
-        return { label: state, cls: "badge--stopped" };
+        return { label: state, cls: "badge--stopped", dotTone: "stopped", isAlert: false };
     }
   }
 
@@ -645,24 +646,24 @@
       {#if overview}
         <button
           type="button"
-          class="icon-btn"
+          class="icon-btn icon-btn--sm"
           aria-label="Ouvrir le dossier des sauvegardes"
           title="Ouvrir le dossier"
           onclick={() => openLocalFolder(overview!.backupRoot)}
         >
-          <Icon name="folder" size={16} />
+          <Icon name="folder" size={15} />
         </button>
       {/if}
 
       <button
         type="button"
-        class="icon-btn icon-btn--ghost"
+        class="icon-btn icon-btn--sm icon-btn--ghost"
         disabled={isBusy}
         aria-label="Actualiser"
         title="Actualiser"
         onclick={refreshOverview}
       >
-        <Icon name="refresh" size={16} />
+        <Icon name="refresh" size={15} />
       </button>
     </div>
   </div>
@@ -674,329 +675,14 @@
   </div>
 {/if}
 
-<!-- Liste unifiée par compétition (dépliable pour voir les sauvegardes) -->
-<section class="card stack-gap">
-  <div class="comp-toolbar">
-    <div class="title-row">
-      <h2 style="font-size: 1.05rem;">Compétitions</h2>
-      <InfoTip
-        text="Chaque compétition affiche son état d’enregistrement. Dépliez une ligne pour parcourir ses anciennes sauvegardes et revenir en arrière sans toucher aux autres compétitions."
-      />
-    </div>
-
-    {#if overview && counts.all > 0}
-      <div class="comp-toolbar__controls">
-        {#if counts.deleted > 0 || counts.unsaved > 0}
-          <div class="filter-group" role="tablist" aria-label="Filtrer les compétitions">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filter === "all"}
-              class={["filter-pill", filter === "all" && "filter-pill--active"]}
-              onclick={() => (filter = "all")}
-            >
-              Toutes ({counts.all})
-            </button>
-            {#if counts.deleted > 0}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={filter === "active"}
-                class={["filter-pill", filter === "active" && "filter-pill--active"]}
-                onclick={() => (filter = "active")}
-              >
-                Actives ({counts.active})
-              </button>
-            {/if}
-            {#if counts.unsaved > 0}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={filter === "unsaved"}
-                class={["filter-pill", filter === "unsaved" && "filter-pill--active"]}
-                onclick={() => (filter = "unsaved")}
-              >
-                À sauvegarder ({counts.unsaved})
-              </button>
-            {/if}
-            {#if counts.deleted > 0}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={filter === "deleted"}
-                class={["filter-pill", filter === "deleted" && "filter-pill--active"]}
-                onclick={() => (filter = "deleted")}
-              >
-                Supprimées ({counts.deleted})
-              </button>
-            {/if}
-          </div>
-        {/if}
-
-        {#if counts.all > 3}
-          <input
-            type="search"
-            class="input comp-search"
-            aria-label="Rechercher une compétition"
-            placeholder="Filtrer par nom ou date…"
-            bind:value={search}
-          />
-        {/if}
-      </div>
-    {/if}
-  </div>
-
-  {#if loading}
-    <p class="field__hint">Chargement…</p>
-  {:else if !overview || allCompetitions.length === 0}
-    <p class="field__hint">Aucune compétition pour le moment.</p>
-  {:else if visibleCompetitions.length === 0}
-    <p class="field__hint">Aucune compétition ne correspond à ce filtre.</p>
-  {:else}
-    <div class="comp-list">
-      {#each visibleCompetitions as comp (comp.code)}
-        <div class="comp-item">
-          <div class="comp-item__header">
-            <button
-              type="button"
-              class="comp-item__toggle"
-              aria-expanded={isExpanded(comp.code)}
-              onclick={() => toggleExpand(comp.code)}
-            >
-              <span class={["comp-item__chevron", isExpanded(comp.code) && "comp-item__chevron--open"]}>
-                <Icon name="chevron-right" size={16} />
-              </span>
-
-              <div class="comp-item__info">
-                <div class="comp-item__title-row">
-                  <span class={["comp-item__code", comp.isDeleted && "comp-item__code--deleted"]}>
-                    {comp.code}
-                  </span>
-                  <span class={["badge", syncBadge(comp.state).cls]}>
-                    <span class="badge__dot"></span>
-                    {syncBadge(comp.state).label}
-                  </span>
-                </div>
-
-                <div class="comp-item__meta tabular">
-                  {#if comp.state === "db-only"}
-                    Présente dans Ianseo — pas encore enregistrée sur le disque
-                  {:else if comp.isDeleted}
-                    Archivée{comp.modifiedLabel ? ` (${comp.modifiedLabel})` : ""}{comp.sizeDisplay
-                      ? ` · ${comp.sizeDisplay}`
-                      : ""}
-                  {:else}
-                    {#if comp.modifiedLabel}
-                      Dernier fichier : {comp.modifiedLabel}
-                    {:else}
-                      Dans Ianseo
-                    {/if}
-                    {#if comp.sizeDisplay}
-                      · {comp.sizeDisplay}
-                    {/if}
-                  {/if}
-                </div>
-              </div>
-            </button>
-
-            <div class="comp-item__actions">
-              {#if comp.needsSave && overview.containerRunning}
-                <button
-                  type="button"
-                  class="btn btn-primary btn--sm"
-                  disabled={isBusy}
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    handleExport(comp.code);
-                  }}
-                >
-                  <Icon name="download" size={14} />
-                  <span>{savingCode === comp.code ? "Sauvegarde…" : "Sauvegarder"}</span>
-                </button>
-              {/if}
-
-              <span class="comp-count-pill tabular">
-                {#if comp.snapshots.length === 0}
-                  0 version
-                {:else if comp.snapshots.length === 1}
-                  1 version
-                {:else}
-                  {comp.snapshots.length} versions
-                {/if}
-              </span>
-            </div>
-          </div>
-
-          {#if isExpanded(comp.code)}
-            <div class="comp-item__body">
-              {#if comp.snapshots.length === 0}
-                <p class="field__hint">
-                  {#if comp.state === "db-only"}
-                    Aucune sauvegarde pour le moment. Cliquez sur « Sauvegarder » pour créer la
-                    première copie maintenant.
-                  {:else}
-                    Aucune ancienne version conservée dans l’historique pour cette compétition.
-                  {/if}
-                </p>
-              {:else}
-                <div class="comp-item__body-head">
-                  <span>Anciennes sauvegardes de <strong class="mono">{comp.code}</strong></span>
-                  <span>Une copie de sécurité de l’état actuel est toujours créée avant restauration.</span>
-                </div>
-
-                <div class="comp-snapshot-list">
-                  {#each comp.snapshots.slice(0, snapshotLimitFor(comp.code)) as snap (snap.category + ":" + snap.file.fileName)}
-                    <div class="comp-snapshot-row" title={snap.file.fileName}>
-                      <div class="comp-snapshot-row__main">
-                        <div class="comp-snapshot-row__meta">
-                          <strong class="tabular" style="font-size: 0.85rem;">
-                            {snap.dateLabel}
-                          </strong>
-                          <span
-                            class={["badge", snap.tagCls]}
-                            style="padding: 1px 7px; font-size: 0.72rem;"
-                          >
-                            {snap.tag}
-                          </span>
-                          <span class="field__hint tabular" style="font-size: 0.78rem;">
-                            {formatSize(snap.file.sizeBytes)}
-                          </span>
-                        </div>
-
-                        <button
-                          type="button"
-                          class="btn btn-secondary btn--sm"
-                          disabled={isBusy}
-                          aria-label={`Restaurer ${comp.code} (${snap.dateLabel})`}
-                          onclick={() =>
-                            (pendingRestore = {
-                              code: comp.code,
-                              category: snap.category,
-                              fileName: snap.file.fileName,
-                              label: `${comp.code} du ${snap.dateLabel}`,
-                            })}
-                        >
-                          <Icon name="restart" size={14} />
-                          <span>Restaurer</span>
-                        </button>
-                      </div>
-
-                      {#if pendingRestore?.category === snap.category && pendingRestore?.fileName === snap.file.fileName}
-                        <div class="comp-snapshot-row__confirm">
-                          <span style="font-size: 0.84rem;">
-                            Restaurer <strong>{pendingRestore?.label}</strong> ?
-                          </span>
-                          <div class="actions-row">
-                            <button
-                              type="button"
-                              class="btn btn-primary btn--sm"
-                              disabled={isBusy}
-                              onclick={executeRestore}
-                            >
-                              Confirmer
-                            </button>
-                            <button
-                              type="button"
-                              class="btn btn-secondary btn--sm"
-                              disabled={isBusy}
-                              onclick={() => (pendingRestore = null)}
-                            >
-                              Annuler
-                            </button>
-                          </div>
-                        </div>
-                      {/if}
-                    </div>
-                  {/each}
-                </div>
-
-                {#if comp.snapshots.length > snapshotLimitFor(comp.code)}
-                  <div>
-                    <button
-                      type="button"
-                      class="btn btn-secondary btn--sm"
-                      onclick={() => showMoreSnapshots(comp.code)}
-                    >
-                      Afficher plus ({comp.snapshots.length - snapshotLimitFor(comp.code)})
-                    </button>
-                  </div>
-                {/if}
-              {/if}
-            </div>
-          {/if}
-        </div>
-      {/each}
-    </div>
-  {/if}
-
-  <!-- Nettoyage RGPD discret en pied de carte -->
-  <div class="comp-footer">
-    <div class="title-row">
-      <span class="field__hint">Fin de saison</span>
-      <InfoTip
-        text="Supprime les anciennes copies et archives (données d’archers et photos) sans toucher aux compétitions en cours."
-      />
-    </div>
-    <button
-      type="button"
-      class="btn btn-danger-outline btn--sm"
-      disabled={isBusy}
-      onclick={() => (confirmPurge = !confirmPurge)}
-    >
-      <Icon name="trash" size={14} />
-      <span>Nettoyer</span>
-    </button>
-  </div>
-
-  {#if confirmPurge}
-    <div class="confirm-drawer confirm-drawer--danger" style="margin-bottom: 0;">
-      <p style="font-size: 0.85rem; margin-bottom: 8px;">
-        Supprimer définitivement l’historique et les archives ? Les compétitions actuelles restent
-        intactes.
-      </p>
-      <div class="actions-row">
-        <button type="button" class="btn btn-danger btn--sm" disabled={isBusy} onclick={executePurge}>
-          Confirmer
-        </button>
-        <button
-          type="button"
-          class="btn btn-secondary btn--sm"
-          disabled={isBusy}
-          onclick={() => (confirmPurge = false)}
-        >
-          Annuler
-        </button>
-      </div>
-    </div>
-  {/if}
-</section>
-
 <!-- Panneau de gestion du temps / fréquence des sauvegardes automatiques -->
 <section class="card stack-gap">
-  <div
-    style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;"
-  >
-    <div class="title-row">
-      <Icon name="clock" size={17} />
-      <h2 style="font-size: 1.05rem;">Fréquence des sauvegardes automatiques</h2>
-      <InfoTip
-        text="Définit l’intervalle auquel Ianseo enregistre automatiquement les compétitions modifiées, ainsi que le nombre d’anciennes versions conservées par compétition."
-      />
-    </div>
-
-    <span
-      class={[
-        "badge",
-        backupEnabled
-          ? backupIntervalSec > 0
-            ? "badge--healthy"
-            : "badge--info"
-          : "badge--stopped",
-      ]}
-    >
-      <span class="badge__dot"></span>
-      {formatDurationLabel(backupEnabled, Math.max(0, Math.round(backupIntervalSec || 0)))}
-    </span>
+  <div class="title-row">
+    <Icon name="clock" size={17} />
+    <h2 style="font-size: 1.05rem;">Fréquence des sauvegardes automatiques</h2>
+    <InfoTip
+      text="Définit l’intervalle auquel Ianseo enregistre automatiquement les compétitions modifiées, ainsi que le nombre d’anciennes versions conservées par compétition."
+    />
   </div>
 
   <div class="field" style="margin-top: 12px;">
@@ -1111,6 +797,307 @@
           {:else}
             Enregistrer
           {/if}
+        </button>
+      </div>
+    </div>
+  {/if}
+</section>
+
+<!-- Liste unifiée par compétition (dépliable pour voir les sauvegardes) -->
+<section class="card stack-gap">
+  <div class="comp-toolbar">
+    <div class="title-row">
+      <h2 style="font-size: 1.05rem;">Compétitions</h2>
+      <InfoTip
+        text="Chaque compétition affiche son état d’enregistrement. Dépliez une ligne pour parcourir ses anciennes sauvegardes et revenir en arrière sans toucher aux autres compétitions."
+      />
+    </div>
+
+    {#if overview && counts.all > 0}
+      <div class="comp-toolbar__controls">
+        {#if counts.deleted > 0 || counts.unsaved > 0}
+          <div class="filter-group" role="tablist" aria-label="Filtrer les compétitions">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={filter === "all"}
+              class={["filter-pill", filter === "all" && "filter-pill--active"]}
+              onclick={() => (filter = "all")}
+            >
+              Toutes ({counts.all})
+            </button>
+            {#if counts.deleted > 0}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter === "active"}
+                class={["filter-pill", filter === "active" && "filter-pill--active"]}
+                onclick={() => (filter = "active")}
+              >
+                Actives ({counts.active})
+              </button>
+            {/if}
+            {#if counts.unsaved > 0}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter === "unsaved"}
+                class={["filter-pill", filter === "unsaved" && "filter-pill--active"]}
+                onclick={() => (filter = "unsaved")}
+              >
+                À sauvegarder ({counts.unsaved})
+              </button>
+            {/if}
+            {#if counts.deleted > 0}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter === "deleted"}
+                class={["filter-pill", filter === "deleted" && "filter-pill--active"]}
+                onclick={() => (filter = "deleted")}
+              >
+                Supprimées ({counts.deleted})
+              </button>
+            {/if}
+          </div>
+        {/if}
+
+        {#if counts.all > 3}
+          <input
+            type="search"
+            class="input comp-search"
+            aria-label="Rechercher une compétition"
+            placeholder="Filtrer par nom ou date…"
+            bind:value={search}
+          />
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  {#if loading}
+    <p class="field__hint">Chargement…</p>
+  {:else if !overview || allCompetitions.length === 0}
+    <p class="field__hint">Aucune compétition pour le moment.</p>
+  {:else if visibleCompetitions.length === 0}
+    <p class="field__hint">Aucune compétition ne correspond à ce filtre.</p>
+  {:else}
+    <div class="comp-list">
+      {#each visibleCompetitions as comp (comp.code)}
+        <div class="comp-item">
+          <div class="comp-item__header">
+            <button
+              type="button"
+              class="comp-item__toggle"
+              aria-expanded={isExpanded(comp.code)}
+              onclick={() => toggleExpand(comp.code)}
+            >
+              <span class={["comp-item__chevron", isExpanded(comp.code) && "comp-item__chevron--open"]}>
+                <Icon name="chevron-right" size={16} />
+              </span>
+
+              <div class="comp-item__info">
+                <div class="comp-item__title-row">
+                  <span class={["comp-item__code", comp.isDeleted && "comp-item__code--deleted"]}>
+                    {comp.code}
+                  </span>
+                  {#if syncBadge(comp.state).isAlert}
+                    <span class={["badge", syncBadge(comp.state).cls]}>
+                      <span class="badge__dot"></span>
+                      {syncBadge(comp.state).label}
+                    </span>
+                  {:else}
+                    <span class="status-dot-item status-dot-item--muted">
+                      <span class={["status-dot", `status-dot--${syncBadge(comp.state).dotTone}`]}></span>
+                      <span>{syncBadge(comp.state).label}</span>
+                    </span>
+                  {/if}
+                </div>
+
+                <div class="comp-item__meta tabular">
+                  {#if comp.state === "db-only"}
+                    Présente dans Ianseo — pas encore enregistrée sur le disque
+                  {:else if comp.isDeleted}
+                    Archivée{comp.modifiedLabel ? ` (${comp.modifiedLabel})` : ""}{comp.sizeDisplay
+                      ? ` · ${comp.sizeDisplay}`
+                      : ""}
+                  {:else}
+                    {#if comp.modifiedLabel}
+                      Dernier fichier : {comp.modifiedLabel}
+                    {:else}
+                      Dans Ianseo
+                    {/if}
+                    {#if comp.sizeDisplay}
+                      · {comp.sizeDisplay}
+                    {/if}
+                  {/if}
+                </div>
+              </div>
+            </button>
+
+            <div class="comp-item__actions">
+              {#if comp.needsSave && overview.containerRunning}
+                <button
+                  type="button"
+                  class="btn btn-primary btn--sm"
+                  disabled={isBusy}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    handleExport(comp.code);
+                  }}
+                >
+                  <Icon name="download" size={14} />
+                  <span>{savingCode === comp.code ? "Sauvegarde…" : "Sauvegarder"}</span>
+                </button>
+              {/if}
+
+              <span class="comp-count-text tabular">
+                {#if comp.snapshots.length === 0}
+                  0 version
+                {:else if comp.snapshots.length === 1}
+                  1 version
+                {:else}
+                  {comp.snapshots.length} versions
+                {/if}
+              </span>
+            </div>
+          </div>
+
+          {#if isExpanded(comp.code)}
+            <div class="comp-item__body">
+              {#if comp.snapshots.length === 0}
+                <p class="field__hint">
+                  {#if comp.state === "db-only"}
+                    Aucune sauvegarde pour le moment. Cliquez sur « Sauvegarder » pour créer la
+                    première copie maintenant.
+                  {:else}
+                    Aucune ancienne version conservée dans l’historique pour cette compétition.
+                  {/if}
+                </p>
+              {:else}
+                <div class="comp-item__body-head">
+                  <span>Anciennes sauvegardes de <strong class="mono">{comp.code}</strong></span>
+                  <span>Une copie de sécurité de l’état actuel est toujours créée avant restauration.</span>
+                </div>
+
+                <div class="comp-snapshot-list">
+                  {#each comp.snapshots.slice(0, snapshotLimitFor(comp.code)) as snap (snap.category + ":" + snap.file.fileName)}
+                    <div class="comp-snapshot-row" title={snap.file.fileName}>
+                      <div class="comp-snapshot-row__main">
+                        <div class="comp-snapshot-row__meta">
+                          <strong class="tabular" style="font-size: 0.85rem;">
+                            {snap.dateLabel}
+                          </strong>
+                          <span class={["snapshot-tag", snap.tagCls]}>
+                            · {snap.tag}
+                          </span>
+                          <span class="field__hint tabular" style="font-size: 0.78rem;">
+                            · {formatSize(snap.file.sizeBytes)}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          class="btn btn-secondary btn--sm"
+                          disabled={isBusy}
+                          aria-label={`Restaurer ${comp.code} (${snap.dateLabel})`}
+                          onclick={() =>
+                            (pendingRestore = {
+                              code: comp.code,
+                              category: snap.category,
+                              fileName: snap.file.fileName,
+                              label: `${comp.code} du ${snap.dateLabel}`,
+                            })}
+                        >
+                          <Icon name="restart" size={14} />
+                          <span>Restaurer</span>
+                        </button>
+                      </div>
+
+                      {#if pendingRestore?.category === snap.category && pendingRestore?.fileName === snap.file.fileName}
+                        <div class="comp-snapshot-row__confirm">
+                          <span style="font-size: 0.84rem;">
+                            Restaurer <strong>{pendingRestore?.label}</strong> ?
+                          </span>
+                          <div class="actions-row">
+                            <button
+                              type="button"
+                              class="btn btn-primary btn--sm"
+                              disabled={isBusy}
+                              onclick={executeRestore}
+                            >
+                              Confirmer
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-secondary btn--sm"
+                              disabled={isBusy}
+                              onclick={() => (pendingRestore = null)}
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        </div>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+
+                {#if comp.snapshots.length > snapshotLimitFor(comp.code)}
+                  <div>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn--sm"
+                      onclick={() => showMoreSnapshots(comp.code)}
+                    >
+                      Afficher plus ({comp.snapshots.length - snapshotLimitFor(comp.code)})
+                    </button>
+                  </div>
+                {/if}
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  <!-- Nettoyage RGPD discret en pied de carte -->
+  <div class="comp-footer">
+    <div class="title-row">
+      <span class="field__hint">Fin de saison</span>
+      <InfoTip
+        text="Supprime les anciennes copies et archives (données d’archers et photos) sans toucher aux compétitions en cours."
+      />
+    </div>
+    <button
+      type="button"
+      class="btn btn-danger-outline btn--sm"
+      disabled={isBusy}
+      onclick={() => (confirmPurge = !confirmPurge)}
+    >
+      <Icon name="trash" size={14} />
+      <span>Nettoyer</span>
+    </button>
+  </div>
+
+  {#if confirmPurge}
+    <div class="confirm-drawer confirm-drawer--danger" style="margin-bottom: 0;">
+      <p style="font-size: 0.85rem; margin-bottom: 8px;">
+        Supprimer définitivement l’historique et les archives ? Les compétitions actuelles restent
+        intactes.
+      </p>
+      <div class="actions-row">
+        <button type="button" class="btn btn-danger btn--sm" disabled={isBusy} onclick={executePurge}>
+          Confirmer
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary btn--sm"
+          disabled={isBusy}
+          onclick={() => (confirmPurge = false)}
+        >
+          Annuler
         </button>
       </div>
     </div>

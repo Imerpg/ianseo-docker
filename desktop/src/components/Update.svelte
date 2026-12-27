@@ -53,10 +53,10 @@
           text="Recommandé le jour d’une compétition : Ianseo démarre instantanément sans Internet et conserve exactement la version actuelle."
         />
       </div>
-      <div style="margin-top: 6px;">
-        <span class={["badge", offlineMode ? "badge--healthy" : "badge--busy"]}>
-          <span class="badge__dot"></span>
-          {offlineMode ? "Activé (version figée)" : "Désactivé (mise à jour au démarrage)"}
+      <div style="margin-top: 5px;">
+        <span class="status-dot-item status-dot-item--muted">
+          <span class={["status-dot", offlineMode ? "status-dot--healthy" : "status-dot--busy"]}></span>
+          <span>{offlineMode ? "Activé (version figée)" : "Désactivé (mise à jour au démarrage)"}</span>
         </span>
       </div>
     </div>
