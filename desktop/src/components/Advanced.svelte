@@ -4,6 +4,7 @@
     exportSqlDump,
     getBackupOverview,
     getStackBackups,
+    openLocalFolder,
     pickSqlOpenFile,
     pickSqlSavePath,
     rebuildServerStack,
@@ -27,6 +28,7 @@
   import Logs from "./Logs.svelte";
   import Reset from "./Reset.svelte";
   import { formatSize } from "../lib/format";
+  import { pushToast } from "../lib/toasts.svelte";
 
   export type AdvancedSection = "server" | "sql" | "logs" | "system" | "reset";
 
@@ -57,7 +59,7 @@
   let backupOverview = $state<BackupOverview | null>(null);
   let pendingSqlRestorePath = $state<string | null>(null);
 
-  // Paramètres système (ex-Réglages -> Avancé)
+  // Paramètres système
   let sysDraft = $state<EnvSettings>(untrack(() => ({ ...snapshot.settings })));
   let lastSnapshotJson = $state(untrack(() => JSON.stringify(snapshot.settings)));
 
@@ -72,6 +74,7 @@
   const stackRunning = $derived(snapshot.services.some((s) => s.state === "running"));
   const dbLocked = $derived(snapshot.hasExistingDbVolume);
   const sysDirty = $derived(JSON.stringify(sysDraft) !== JSON.stringify(snapshot.settings));
+  const versionFormatValid = $derived(/^\d{8}$/.test(targetVersion.trim()));
 
   $effect(() => {
     const incoming = JSON.stringify(snapshot.settings);
@@ -83,35 +86,20 @@
     }
   });
 
-  const sectionMeta = $derived.by(() => {
-    switch (section) {
-      case "server":
-        return {
-          title: "Version & serveur",
-          tip: "Installer une version précise d’Ianseo, reconstruire l’environnement serveur ou revenir à une ancienne configuration (.app-backup/).",
-        };
-      case "sql":
-        return {
-          title: "Base SQL",
-          tip: "Exporter ou restaurer l’intégralité de la base MySQL (toutes les compétitions, réglages globaux et modules). Une copie pre-restore-*.sql est obligatoire avant restauration.",
-        };
-      case "logs":
-        return {
-          title: "Journaux",
-          tip: "Flux en direct du serveur Ianseo et de la base de données. Les mots de passe sont automatiquement masqués.",
-        };
-      case "system":
-        return {
-          title: "Paramètres système",
-          tip: "Paramètres techniques du fichier .env (empreinte SHA-256, hôte MySQL, URL interne et compte développeur Ianseo). Les valeurs par défaut conviennent à la quasi-totalité des usages.",
-        };
-      case "reset":
-        return {
-          title: "Réinitialisation",
-          tip: "Recrée un serveur neuf après sauvegarde préalable obligatoire et double confirmation.",
-        };
+  function sqlFileTag(fileName: string): { label: string; cls: string } {
+    if (fileName.startsWith("pre-restore")) {
+      return { label: "Avant restauration", cls: "snapshot-tag--info" };
     }
-  });
+    if (fileName.startsWith("pre-reset")) {
+      return { label: "Avant réinit.", cls: "snapshot-tag--info" };
+    }
+    return { label: "Dump SQL", cls: "snapshot-tag--muted" };
+  }
+
+  function fileBaseName(path: string): string {
+    const parts = path.split(/[\\/]/);
+    return parts[parts.length - 1] || path;
+  }
 
   async function refreshMeta() {
     try {
@@ -129,6 +117,18 @@
   onMount(() => {
     refreshMeta();
   });
+
+  async function handleOpenFolder(path: string) {
+    try {
+      await openLocalFolder(path);
+    } catch (e) {
+      pushToast({
+        tone: "warning",
+        title: "Ouverture du dossier impossible",
+        message: normalizeAppError(e).message,
+      });
+    }
+  }
 
   async function runServerOp(action: () => Promise<DashboardSnapshot>, doneMsg: string) {
     busy = true;
@@ -210,112 +210,169 @@
   }
 </script>
 
-<div class="card">
-  <div
-    style="display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap;"
-  >
-    <div class="title-row">
-      <h1 style="font-size: 1.35rem; color: {section === 'reset' ? 'var(--danger-ink)' : 'var(--text)'};">
-        {sectionMeta.title}
-      </h1>
-      <InfoTip text={sectionMeta.tip} />
-    </div>
+<!-- ======================================================================
+     SECTION 1 : VERSION & SERVEUR
+     ====================================================================== -->
+{#if section === "server"}
+  <section class="card">
+    <div class="page-head">
+      <div class="title-row">
+        <h1 style="font-size: 1.35rem;">Version & serveur</h1>
+        <InfoTip
+          label="Aide : Version & serveur"
+          text="Installer une version précise d’Ianseo, reconstruire l’environnement serveur ou revenir à une ancienne configuration (.app-backup/)."
+        />
+      </div>
 
-    {#if section === "system" && sysDirty}
-      <span class="badge badge--busy">
-        <span class="badge__dot"></span>
-        Non enregistré
-      </span>
-    {/if}
-  </div>
+      <div class="page-head__meta">
+        <span class="cred-value tabular">Ianseo {snapshot.settings.ianseoVersion}</span>
+        {#if snapshot.workspace?.stackUpdateAvailable}
+          <span class="badge badge--busy">
+            <span class="badge__dot"></span>
+            Mise à jour serveur dispo
+          </span>
+        {/if}
+      </div>
+    </div>
+  </section>
 
   {#if error}
-    <div style="margin-bottom: 14px;">
+    <div class="stack-gap">
       <ErrorCard {error} busy={isBusy} onOpenLogs={() => onSelectSection("logs")} />
     </div>
   {/if}
 
-  {#if section === "server"}
-    <!-- Version précise d'Ianseo : barre compacte 1 ligne -->
-    <div class="subcard" style="margin-bottom: 12px;">
-      <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
-        <div class="title-row">
-          <strong style="font-size: 0.94rem;">Version précise d’Ianseo</strong>
-          <InfoTip
-            text="Remplace les fichiers web d’Ianseo par une version AAAAMMJJ précise (vérifiée en ligne et précédée d’une sauvegarde). Attention : revenir à une version plus ancienne peut nécessiter un dump SQL compatible."
-          />
-          <span class="field__hint mono">({snapshot.settings.ianseoVersion})</span>
+  <!-- Carte 1 : Installer une version précise d'Ianseo -->
+  <section class="card stack-gap">
+    <div class="card-head">
+      <div class="title-row">
+        <Icon name="download" size={17} />
+        <h2 style="font-size: 1.05rem;">Version précise d’Ianseo</h2>
+        <InfoTip
+          label="Aide : Version précise d’Ianseo"
+          text="Remplace les fichiers web d’Ianseo par une version AAAAMMJJ précise (vérifiée en ligne et précédée d’une sauvegarde). Attention : revenir à une version plus ancienne peut nécessiter un dump SQL compatible."
+        />
+      </div>
+    </div>
+
+    <div class="pref-list">
+      <div class="pref-row">
+        <div class="pref-row__info">
+          <label for="adv-target-ver" class="pref-row__title">Version cible (AAAAMMJJ)</label>
+          <span class="pref-row__desc">
+            Version configurée : <strong class="mono">{snapshot.settings.ianseoVersion}</strong>
+          </span>
         </div>
 
-        <div class="actions-row">
+        <div class="pref-row__control">
           <input
-            aria-label="Version Ianseo AAAAMMJJ"
-            class="input mono"
-            style="width: 112px; padding: 5px 8px;"
+            id="adv-target-ver"
+            class="input mono tabular"
+            style="width: 122px; padding: 6px 10px;"
             maxlength="8"
             placeholder="20250210"
             disabled={isBusy}
             bind:value={targetVersion}
           />
-          <label class="checkbox-row" style="font-size: 0.84rem;">
-            <input type="checkbox" bind:checked={freezeTargetVersion} disabled={isBusy} />
-            <span>Figer</span>
-          </label>
           <button
             type="button"
-            class="btn btn-secondary btn--sm"
-            disabled={isBusy || dockerUnavailable || targetVersion.trim().length !== 8}
+            class="btn btn-primary btn--sm"
+            disabled={isBusy || dockerUnavailable || !versionFormatValid}
             onclick={() => (confirmVersionInstall = !confirmVersionInstall)}
           >
-            Installer
+            <Icon name="download" size={14} />
+            <span>Installer</span>
           </button>
         </div>
       </div>
 
-      {#if confirmVersionInstall}
-        <div class="confirm-drawer" style="margin-bottom: 0;">
-          <p style="font-size: 0.85rem; margin-bottom: 8px;">
-            Confirmer l’installation d’Ianseo <strong class="mono">{targetVersion.trim()}</strong> ?
-          </p>
-          <div class="actions-row">
-            <button
-              type="button"
-              class="btn btn-primary btn--sm"
-              disabled={isBusy}
-              onclick={() =>
-                runServerOp(
-                  () => reinstallIanseoVersion(targetVersion.trim(), freezeTargetVersion),
-                  `Version ${targetVersion.trim()} installée.`,
-                )}
-            >
-              Confirmer
-            </button>
-            <button
-              type="button"
-              class="btn btn-secondary btn--sm"
-              onclick={() => (confirmVersionInstall = false)}
-            >
-              Annuler
-            </button>
-          </div>
+      <div class="pref-row">
+        <div class="pref-row__info">
+          <span class="pref-row__title">Figer cette version après installation</span>
+          <span class="pref-row__desc">
+            Active automatiquement le mode compétition hors-ligne pour conserver cette version.
+          </span>
         </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={freezeTargetVersion}
+          aria-label="Figer la version d’Ianseo après installation"
+          class={["switch", freezeTargetVersion && "switch--on"]}
+          disabled={isBusy}
+          onclick={() => (freezeTargetVersion = !freezeTargetVersion)}
+        >
+          <span class="switch__thumb"></span>
+        </button>
+      </div>
+    </div>
+
+    {#if confirmVersionInstall}
+      <div class="confirm-drawer" style="margin-bottom: 0;">
+        <p style="font-size: 0.85rem; margin-bottom: 8px;">
+          Confirmer l’installation d’Ianseo <strong class="mono">{targetVersion.trim()}</strong> ?
+          Vos compétitions seront sauvegardées automatiquement avant le remplacement.
+        </p>
+        <div class="actions-row">
+          <button
+            type="button"
+            class="btn btn-primary btn--sm"
+            disabled={isBusy}
+            onclick={() =>
+              runServerOp(
+                () => reinstallIanseoVersion(targetVersion.trim(), freezeTargetVersion),
+                `Version ${targetVersion.trim()} installée.`,
+              )}
+          >
+            Confirmer
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary btn--sm"
+            onclick={() => (confirmVersionInstall = false)}
+          >
+            Annuler
+          </button>
+        </div>
+      </div>
+    {/if}
+  </section>
+
+  <!-- Carte 2 : Environnement serveur -->
+  <section class="card stack-gap">
+    <div class="card-head">
+      <div class="title-row">
+        <Icon name="server" size={17} />
+        <h2 style="font-size: 1.05rem;">Environnement serveur</h2>
+        <InfoTip
+          label="Aide : Environnement serveur"
+          text="Reconstruit l’image locale Docker / PHP / Apache sans toucher à votre base de données ni à vos compétitions. Les anciens fichiers sont sauvegardés dans .app-backup/."
+        />
+      </div>
+
+      {#if snapshot.workspace?.stackUpdateAvailable}
+        <span class="badge badge--busy">
+          <span class="badge__dot"></span>
+          Mise à jour disponible
+        </span>
+      {:else}
+        <span class="status-dot-item status-dot-item--muted">
+          <span class="status-dot status-dot--healthy"></span>
+          <span>À jour</span>
+        </span>
       {/if}
     </div>
 
-    <!-- Environnement serveur (Docker / PHP / Apache) -->
-    <div class="subcard" style="margin-bottom: 12px;">
-      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
-        <div class="title-row">
-          <strong style="font-size: 0.94rem;">Environnement serveur (Docker / PHP / Apache)</strong>
-          <InfoTip
-            text="Reconstruit l’image locale sans toucher à votre base de données ni à vos compétitions. Les anciens fichiers sont sauvegardés dans .app-backup/."
-          />
-          {#if snapshot.workspace?.stackUpdateAvailable}
-            <span class="badge badge--busy">Mise à jour dispo</span>
-          {/if}
+    <div class="pref-list">
+      <div class="pref-row">
+        <div class="pref-row__info">
+          <span class="pref-row__title">Image locale Docker · PHP · Apache</span>
+          <span class="pref-row__desc">
+            Reconstruit les conteneurs en conservant vos compétitions et votre base MySQL intactes.
+          </span>
         </div>
 
-        <div class="actions-row">
+        <div class="pref-row__control">
           {#if snapshot.workspace?.stackUpdateAvailable}
             <button
               type="button"
@@ -327,7 +384,8 @@
                   "Environnement serveur synchronisé et reconstruit.",
                 )}
             >
-              Synchroniser et reconstruire
+              <Icon name="update" size={14} />
+              <span>Synchroniser et reconstruire</span>
             </button>
           {/if}
           <button
@@ -340,74 +398,111 @@
                 "Environnement serveur reconstruit.",
               )}
           >
-            Reconstruire
+            <Icon name="restart" size={14} />
+            <span>Reconstruire</span>
           </button>
         </div>
       </div>
     </div>
+  </section>
 
-    <!-- Retour en arrière .app-backup/ -->
-    <div class="subcard">
-      <div class="title-row" style="margin-bottom: 8px;">
-        <strong style="font-size: 0.94rem;">Retour en arrière serveur (.app-backup/)</strong>
-        <InfoTip text="Restaure une ancienne configuration Dockerfile / Compose / Apache sans toucher à .env ni aux compétitions." />
+  <!-- Carte 3 : Points de restauration .app-backup/ -->
+  <section class="card stack-gap">
+    <div class="card-head">
+      <div class="title-row">
+        <Icon name="clock" size={17} />
+        <h2 style="font-size: 1.05rem;">Points de restauration serveur (.app-backup/)</h2>
+        <InfoTip
+          label="Aide : Points de restauration"
+          text="Restaure une ancienne configuration Dockerfile / Compose / Apache sans toucher à .env ni aux compétitions."
+        />
       </div>
 
-      {#if pendingRollback}
-        <div class="confirm-drawer" style="margin-top: 0;">
-          <p style="font-size: 0.85rem; margin-bottom: 8px;">
-            Restaurer <strong class="mono">{pendingRollback}</strong> et reconstruire le serveur ?
-          </p>
-          <div class="actions-row">
-            <button
-              type="button"
-              class="btn btn-primary btn--sm"
-              disabled={isBusy}
-              onclick={() =>
-                runServerOp(
-                  () => rollbackServerStack(pendingRollback!),
-                  `Configuration ${pendingRollback} restaurée.`,
-                )}
-            >
-              Confirmer
-            </button>
-            <button
-              type="button"
-              class="btn btn-secondary btn--sm"
-              onclick={() => (pendingRollback = null)}
-            >
-              Annuler
-            </button>
-          </div>
-        </div>
-      {/if}
+      <span class="comp-count-text tabular">
+        {stackBackups.length} {stackBackups.length > 1 ? "sauvegardes" : "sauvegarde"}
+      </span>
+    </div>
 
-      {#if stackBackups.length === 0}
-        <p class="field__hint">Aucune sauvegarde serveur disponible.</p>
-      {:else}
-        <div class="file-list">
-          {#each stackBackups as bkp}
-            <div class="file-row">
-              <div>
-                <strong class="mono">{bkp.name}</strong>
-                <span class="field__hint tabular" style="margin-left: 6px;">({bkp.fileCount} fichiers)</span>
+    {#if stackBackups.length === 0}
+      <div class="empty-state">
+        <span class="empty-state__icon">
+          <Icon name="clock" size={18} />
+        </span>
+        <span class="empty-state__title">Aucune sauvegarde serveur</span>
+        <span class="field__hint">
+          Une copie de secours sera créée automatiquement lors de la prochaine reconstruction.
+        </span>
+      </div>
+    {:else}
+      <div class="comp-list">
+        {#each stackBackups as bkp (bkp.name)}
+          <div class="comp-item">
+            <div class="comp-item__header">
+              <div class="comp-item__info">
+                <span class="comp-item__code">{bkp.name}</span>
+                <span class="comp-item__meta tabular">{bkp.fileCount} fichiers sauvegardés</span>
               </div>
+
               <button
                 type="button"
                 class="btn btn-secondary btn--sm"
                 disabled={isBusy || dockerUnavailable}
-                onclick={() => (pendingRollback = bkp.name)}
+                onclick={() => (pendingRollback = pendingRollback === bkp.name ? null : bkp.name)}
               >
-                Restaurer
+                <Icon name="restart" size={14} />
+                <span>Restaurer</span>
               </button>
             </div>
-          {/each}
-        </div>
-      {/if}
-    </div>
-  {:else if section === "sql"}
-    <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;">
-      <span class="field__hint">Sauvegarde et restauration complète MySQL (.sql)</span>
+
+            {#if pendingRollback === bkp.name}
+              <div class="comp-item__body" style="padding-left: 14px;">
+                <div class="comp-snapshot-row__confirm" style="border-top: none; padding-top: 0;">
+                  <span style="font-size: 0.84rem;">
+                    Restaurer <strong class="mono">{bkp.name}</strong> et reconstruire le serveur ?
+                  </span>
+                  <div class="actions-row">
+                    <button
+                      type="button"
+                      class="btn btn-primary btn--sm"
+                      disabled={isBusy}
+                      onclick={() =>
+                        runServerOp(
+                          () => rollbackServerStack(bkp.name),
+                          `Configuration ${bkp.name} restaurée.`,
+                        )}
+                    >
+                      Confirmer
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn--sm"
+                      onclick={() => (pendingRollback = null)}
+                    >
+                      Annuler
+                    </button>
+                  </div>
+                </div>
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </section>
+
+<!-- ======================================================================
+     SECTION 2 : BASE SQL
+     ====================================================================== -->
+{:else if section === "sql"}
+  <section class="card">
+    <div class="page-head">
+      <div class="title-row">
+        <h1 style="font-size: 1.35rem;">Base SQL</h1>
+        <InfoTip
+          label="Aide : Base SQL"
+          text="Exporter ou restaurer l’intégralité de la base MySQL (toutes les compétitions, réglages globaux et modules). Une copie pre-restore-*.sql est obligatoire avant restauration."
+        />
+      </div>
 
       <div class="actions-row">
         <button
@@ -419,6 +514,7 @@
           <Icon name="download" size={14} />
           <span>Exporter (.sql)</span>
         </button>
+
         <button
           type="button"
           class="btn btn-secondary btn--sm"
@@ -426,65 +522,220 @@
           onclick={pickSqlRestore}
         >
           <Icon name="upload" size={14} />
-          <span>Restaurer (.sql)</span>
+          <span>Importer (.sql)</span>
+        </button>
+
+        {#if backupOverview}
+          <button
+            type="button"
+            class="icon-btn icon-btn--sm"
+            aria-label="Ouvrir le dossier backups"
+            title="Ouvrir le dossier"
+            onclick={() => handleOpenFolder(backupOverview!.backupRoot)}
+          >
+            <Icon name="folder" size={15} />
+          </button>
+        {/if}
+
+        <button
+          type="button"
+          class="icon-btn icon-btn--sm"
+          disabled={isBusy}
+          aria-label="Actualiser la liste"
+          title="Actualiser"
+          onclick={refreshMeta}
+        >
+          <Icon name="refresh" size={15} />
         </button>
       </div>
     </div>
+  </section>
 
-    {#if !dbRunning}
-      <p class="field__hint" style="margin-bottom: 10px; color: var(--warning-ink);">
-        Démarrez Ianseo pour exporter ou restaurer un dump SQL.
-      </p>
-    {/if}
+  {#if error}
+    <div class="stack-gap">
+      <ErrorCard {error} busy={isBusy} onOpenLogs={() => onSelectSection("logs")} />
+    </div>
+  {/if}
 
-    {#if pendingSqlRestorePath}
-      <div class="confirm-drawer">
-        <p style="font-size: 0.86rem; margin-bottom: 8px;">
-          Restaurer <strong class="mono">{pendingSqlRestorePath}</strong> ? Une copie de sécurité
-          est créée avant et les anciens fichiers <span class="mono">.ianseo</span> sont archivés.
-        </p>
-        <div class="actions-row">
-          <button type="button" class="btn btn-primary btn--sm" disabled={isBusy} onclick={executeSqlRestore}>
-            Confirmer
-          </button>
-          <button type="button" class="btn btn-secondary btn--sm" onclick={() => (pendingSqlRestorePath = null)}>
-            Annuler
-          </button>
+  {#if !dbRunning}
+    <section class="card card--warning stack-gap">
+      <div class="title-row">
+        <Icon name="alert" size={16} />
+        <span style="font-size: 0.88rem; font-weight: 600;">
+          Démarrez Ianseo depuis l’Accueil pour exporter ou restaurer un dump SQL.
+        </span>
+      </div>
+    </section>
+  {/if}
+
+  {#if pendingSqlRestorePath}
+    <section class="card card--warning stack-gap">
+      <div class="card-head" style="margin-bottom: 6px;">
+        <div class="title-row">
+          <Icon name="shield" size={17} />
+          <h2 style="font-size: 1.02rem;">Confirmer la restauration SQL</h2>
         </div>
       </div>
-    {/if}
+
+      <p class="field__hint" style="margin-bottom: 10px;">
+        Fichier sélectionné : <strong class="mono">{fileBaseName(pendingSqlRestorePath)}</strong>
+        <br />
+        La base actuelle sera remplacée. Une copie de sécurité
+        <span class="mono">pre-restore-*.sql</span> est créée automatiquement et les anciens fichiers
+        <span class="mono">.ianseo</span> sont archivés.
+      </p>
+
+      <div class="actions-row">
+        <button
+          type="button"
+          class="btn btn-primary btn--sm"
+          disabled={isBusy}
+          onclick={executeSqlRestore}
+        >
+          <Icon name="restart" size={14} />
+          <span>{isBusy ? "Restauration…" : "Confirmer et restaurer"}</span>
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary btn--sm"
+          disabled={isBusy}
+          onclick={() => (pendingSqlRestorePath = null)}
+        >
+          Annuler
+        </button>
+      </div>
+    </section>
+  {/if}
+
+  <!-- Carte : Dumps SQL détectés dans backups/ -->
+  <section class="card stack-gap">
+    <div class="card-head">
+      <div class="title-row">
+        <Icon name="database" size={17} />
+        <h2 style="font-size: 1.05rem;">Sauvegardes SQL locales</h2>
+        <InfoTip
+          label="Aide : Sauvegardes SQL locales"
+          text="Fichiers .sql détectés dans votre dossier backups/ (exports manuels et copies automatiques pre-restore / pre-reset)."
+        />
+      </div>
+
+      <span class="comp-count-text tabular">
+        {#if backupOverview}
+          {backupOverview.sqlBackups.length}
+          {backupOverview.sqlBackups.length > 1 ? "fichiers" : "fichier"}
+        {/if}
+      </span>
+    </div>
 
     {#if backupOverview && backupOverview.sqlBackups.length > 0}
-      <div class="file-list">
-        {#each backupOverview.sqlBackups as file}
-          <div class="file-row">
-            <div style="min-width: 0;">
-              <div class="mono" style="font-size: 0.82rem; word-break: break-all;">{file.fileName}</div>
-              <div class="field__hint tabular" style="font-size: 0.76rem;">
-                {file.modifiedAt} — {formatSize(file.sizeBytes)}
+      <div class="comp-list">
+        {#each backupOverview.sqlBackups as file (file.fullPath)}
+          <div class="comp-item">
+            <div class="comp-item__header">
+              <div class="comp-item__info">
+                <div class="comp-item__title-row">
+                  <span class="comp-item__code" style="word-break: break-all;">
+                    {file.fileName}
+                  </span>
+                  <span class={["snapshot-tag", sqlFileTag(file.fileName).cls]}>
+                    · {sqlFileTag(file.fileName).label}
+                  </span>
+                </div>
+                <span class="comp-item__meta tabular">
+                  {file.modifiedAt} · {formatSize(file.sizeBytes)}
+                </span>
               </div>
+
+              <button
+                type="button"
+                class="btn btn-secondary btn--sm"
+                disabled={isBusy || !dbRunning}
+                onclick={() => (pendingSqlRestorePath = file.fullPath)}
+              >
+                <Icon name="restart" size={14} />
+                <span>Restaurer</span>
+              </button>
             </div>
-            <button
-              type="button"
-              class="btn btn-secondary btn--sm"
-              disabled={isBusy || !dbRunning}
-              onclick={() => (pendingSqlRestorePath = file.fullPath)}
-            >
-              Restaurer
-            </button>
           </div>
         {/each}
       </div>
     {:else}
-      <p class="field__hint">Aucun fichier .sql présent dans backups/.</p>
+      <div class="empty-state">
+        <span class="empty-state__icon">
+          <Icon name="file-text" size={18} />
+        </span>
+        <span class="empty-state__title">Aucun fichier .sql dans backups/</span>
+        <span class="field__hint">
+          Créez un dump complet avant une mise à jour majeure ou pour migrer sur un autre poste.
+        </span>
+        {#if dbRunning}
+          <button
+            type="button"
+            class="btn btn-secondary btn--sm"
+            style="margin-top: 4px;"
+            disabled={isBusy}
+            onclick={handleExportSql}
+          >
+            <Icon name="download" size={14} />
+            <span>Exporter maintenant</span>
+          </button>
+        {/if}
+      </div>
     {/if}
-  {:else if section === "logs"}
-    <Logs {snapshot} embedded={true} />
-  {:else if section === "system"}
+  </section>
+
+<!-- ======================================================================
+     SECTION 3 : JOURNAUX (délégation complète à Logs.svelte)
+     ====================================================================== -->
+{:else if section === "logs"}
+  <Logs {snapshot} embedded={true} />
+
+<!-- ======================================================================
+     SECTION 4 : PARAMÈTRES SYSTÈME
+     ====================================================================== -->
+{:else if section === "system"}
+  <section class="card">
+    <div class="page-head">
+      <div class="title-row">
+        <h1 style="font-size: 1.35rem;">Paramètres système</h1>
+        <InfoTip
+          label="Aide : Paramètres système"
+          text="Paramètres techniques du fichier .env (empreinte SHA-256, hôte MySQL, URL interne et compte développeur Ianseo). Les valeurs par défaut conviennent à la quasi-totalité des usages."
+        />
+      </div>
+
+      {#if sysDirty}
+        <span class="badge badge--busy">
+          <span class="badge__dot"></span>
+          Non enregistré
+        </span>
+      {/if}
+    </div>
+  </section>
+
+  {#if error}
+    <div class="stack-gap">
+      <ErrorCard {error} busy={isBusy} onOpenLogs={() => onSelectSection("logs")} />
+    </div>
+  {/if}
+
+  <!-- Carte 1 : Source & intégrité -->
+  <section class="card stack-gap">
+    <div class="card-head">
+      <div class="title-row">
+        <Icon name="globe" size={17} />
+        <h2 style="font-size: 1.05rem;">Source et réseau interne</h2>
+        <InfoTip
+          label="Aide : Source et réseau interne"
+          text="Version de référence, contrôle d’intégrité SHA-256 et adresses internes utilisées entre les conteneurs Docker."
+        />
+      </div>
+    </div>
+
     <div class="grid-2">
       <div class="field">
         <label for="sys-ver">Version initiale d’Ianseo (AAAAMMJJ)</label>
-        <input id="sys-ver" class="input mono" maxlength="8" bind:value={sysDraft.ianseoVersion} />
+        <input id="sys-ver" class="input mono tabular" maxlength="8" bind:value={sysDraft.ianseoVersion} />
       </div>
 
       <div class="field">
@@ -499,25 +750,45 @@
     </div>
 
     <div class="grid-2">
-      <div class="field">
-        <label for="sys-dbhost">Hôte MySQL interne</label>
+      <div class="field" style="margin-bottom: 0;">
+        <div class="title-row">
+          <label for="sys-dbhost">Hôte MySQL interne</label>
+          {#if dbLocked}
+            <span class="field__hint" style="font-size: 0.76rem;">(verrouillé)</span>
+          {/if}
+        </div>
         <input id="sys-dbhost" class="input mono" disabled={dbLocked} bind:value={sysDraft.dbHost} />
       </div>
 
-      <div class="field">
+      <div class="field" style="margin-bottom: 0;">
         <label for="sys-url">URL interne de mise à jour Ianseo</label>
         <input id="sys-url" class="input mono" bind:value={sysDraft.ianseoUrl} />
       </div>
     </div>
+  </section>
+
+  <!-- Carte 2 : Compte développeur Ianseo -->
+  <section class="card stack-gap">
+    <div class="card-head">
+      <div class="title-row">
+        <Icon name="key" size={17} />
+        <h2 style="font-size: 1.05rem;">Compte développeur Ianseo</h2>
+        <InfoTip
+          label="Aide : Compte développeur"
+          text="Optionnel : réservé aux développeurs disposant d’un accès authentifié aux mises à jour de développement Ianseo."
+        />
+      </div>
+      <span class="field__hint">Optionnel</span>
+    </div>
 
     <div class="grid-2">
-      <div class="field">
-        <label for="sys-upd-user">Identifiant développeur (optionnel)</label>
+      <div class="field" style="margin-bottom: 0;">
+        <label for="sys-upd-user">Identifiant développeur</label>
         <input id="sys-upd-user" class="input" bind:value={sysDraft.ianseoUpdateUser} />
       </div>
 
-      <div class="field">
-        <label for="sys-upd-pass">Mot de passe développeur (optionnel)</label>
+      <div class="field" style="margin-bottom: 0;">
+        <label for="sys-upd-pass">Mot de passe développeur</label>
         <div class="input-row">
           <input
             id="sys-upd-pass"
@@ -525,7 +796,7 @@
             class="input"
             autocomplete="off"
             placeholder={sysDraft.ianseoUpdatePass === MASKED_SECRET
-              ? "•••••••• (enregistré — saisir pour remplacer)"
+              ? "•••••••• (enregistré)"
               : ""}
             value={sysDraft.ianseoUpdatePass === MASKED_SECRET ? "" : sysDraft.ianseoUpdatePass}
             oninput={(e) => {
@@ -539,85 +810,165 @@
           {#if sysDraft.ianseoUpdatePass === MASKED_SECRET}
             <button
               type="button"
-              class="btn btn-secondary"
+              class="btn btn-secondary btn--sm"
               onclick={() => (sysDraft.ianseoUpdatePass = "")}
             >
-              Effacer
+              <Icon name="x" size={14} />
+              <span>Effacer</span>
             </button>
           {/if}
         </div>
       </div>
     </div>
+  </section>
 
-    <div class="field" style="margin-bottom: 8px;">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={sysDraft.ianseoAutoUpdate} />
-        <span>Vérifier les mises à jour Ianseo au démarrage</span>
-      </label>
+  <!-- Carte 3 : Options avancées (switches style Arcane) -->
+  <section class="card stack-gap">
+    <div class="card-head">
+      <div class="title-row">
+        <Icon name="sliders" size={17} />
+        <h2 style="font-size: 1.05rem;">Options avancées</h2>
+      </div>
     </div>
 
-    <div class="field" style="margin-bottom: 8px;">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={sysDraft.ianseoUpdateForce} />
-        <span>Forcer la mise à jour même si la version semble identique</span>
-      </label>
-    </div>
+    <div class="pref-list">
+      <div class="pref-row">
+        <div class="pref-row__info">
+          <span class="pref-row__title">Vérifier les mises à jour Ianseo au démarrage</span>
+          <span class="pref-row__desc">
+            Inverse du mode compétition hors-ligne (désactivé par défaut pour démarrer instantanément).
+          </span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={sysDraft.ianseoAutoUpdate}
+          aria-label="Vérifier les mises à jour Ianseo au démarrage"
+          class={["switch", sysDraft.ianseoAutoUpdate && "switch--on"]}
+          disabled={isBusy}
+          onclick={() => (sysDraft.ianseoAutoUpdate = !sysDraft.ianseoAutoUpdate)}
+        >
+          <span class="switch__thumb"></span>
+        </button>
+      </div>
 
-    <div class="field" style="margin-bottom: 8px;">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={sysDraft.ianseoUiOverlay} />
-        <span>Activer la surcouche visuelle Apache pour Ianseo (mode sombre et lisibilité)</span>
-      </label>
-    </div>
+      <div class="pref-row">
+        <div class="pref-row__info">
+          <span class="pref-row__title">Forcer la mise à jour au démarrage</span>
+          <span class="pref-row__desc">
+            Réapplique la mise à jour même si la version installée semble déjà identique.
+          </span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={sysDraft.ianseoUpdateForce}
+          aria-label="Forcer la mise à jour même si la version semble identique"
+          class={["switch", sysDraft.ianseoUpdateForce && "switch--on"]}
+          disabled={isBusy}
+          onclick={() => (sysDraft.ianseoUpdateForce = !sysDraft.ianseoUpdateForce)}
+        >
+          <span class="switch__thumb"></span>
+        </button>
+      </div>
 
-    <div class="field" style="margin-bottom: 0;">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={sysDraft.mysqlSslSkip} />
-        <span>Désactiver SSL pour la connexion MySQL interne entre conteneurs</span>
-      </label>
-    </div>
+      <div class="pref-row">
+        <div class="pref-row__info">
+          <span class="pref-row__title">Surcouche visuelle Apache pour Ianseo</span>
+          <span class="pref-row__desc">
+            Active le mode sombre et les améliorations de lisibilité écran sur l’interface web Ianseo.
+          </span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={sysDraft.ianseoUiOverlay}
+          aria-label="Activer la surcouche visuelle Apache pour Ianseo"
+          class={["switch", sysDraft.ianseoUiOverlay && "switch--on"]}
+          disabled={isBusy}
+          onclick={() => (sysDraft.ianseoUiOverlay = !sysDraft.ianseoUiOverlay)}
+        >
+          <span class="switch__thumb"></span>
+        </button>
+      </div>
 
-    <div class="wizard-footer">
-      <button
-        type="button"
-        class="btn btn-secondary btn--sm"
-        disabled={!sysDirty || isBusy}
-        onclick={() => {
-          sysDraft = { ...snapshot.settings };
-          error = null;
-        }}
-      >
-        Annuler les modifications
-      </button>
+      <div class="pref-row">
+        <div class="pref-row__info">
+          <span class="pref-row__title">Désactiver SSL sur la connexion MySQL interne</span>
+          <span class="pref-row__desc">
+            Réseau Docker isolé entre les conteneurs <span class="mono">web</span> et
+            <span class="mono">db</span>.
+          </span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={sysDraft.mysqlSslSkip}
+          aria-label="Désactiver SSL pour la connexion MySQL interne entre conteneurs"
+          class={["switch", sysDraft.mysqlSslSkip && "switch--on"]}
+          disabled={isBusy}
+          onclick={() => (sysDraft.mysqlSslSkip = !sysDraft.mysqlSslSkip)}
+        >
+          <span class="switch__thumb"></span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Barre flottante contextuelle : uniquement si modifié -->
+  {#if sysDirty}
+    <div class="save-bar" role="region" aria-label="Enregistrement des paramètres système">
+      <span class="save-bar__status">
+        <span class="status-dot status-dot--busy"></span>
+        <span>Modifications en attente</span>
+      </span>
 
       <div class="actions-row">
         <button
           type="button"
           class="btn btn-secondary btn--sm"
-          disabled={!sysDirty || isBusy}
-          onclick={() => saveSystemParams(false)}
+          disabled={isBusy}
+          onclick={() => {
+            sysDraft = { ...snapshot.settings };
+            error = null;
+          }}
         >
-          Enregistrer uniquement
+          Annuler
         </button>
+        {#if stackRunning}
+          <button
+            type="button"
+            class="btn btn-secondary btn--sm"
+            disabled={isBusy}
+            onclick={() => saveSystemParams(false)}
+          >
+            Enregistrer uniquement
+          </button>
+        {/if}
         <button
           type="button"
           class="btn btn-primary btn--sm"
-          disabled={!sysDirty || isBusy}
+          disabled={isBusy}
           onclick={() => saveSystemParams(true)}
         >
-          {stackRunning ? "Enregistrer et appliquer" : "Enregistrer"}
+          <Icon name="check" size={14} />
+          <span>{stackRunning ? "Enregistrer et appliquer" : "Enregistrer"}</span>
         </button>
       </div>
     </div>
-  {:else if section === "reset"}
-    <Reset
-      {snapshot}
-      embedded={true}
-      onResetComplete={(next) => {
-        onUpdated(next);
-        onNotifyDone("Réinitialisation terminée.");
-      }}
-      onOpenLogs={() => onSelectSection("logs")}
-    />
   {/if}
-</div>
+
+<!-- ======================================================================
+     SECTION 5 : RÉINITIALISATION (délégation complète à Reset.svelte)
+     ====================================================================== -->
+{:else if section === "reset"}
+  <Reset
+    {snapshot}
+    embedded={true}
+    onResetComplete={(next) => {
+      onUpdated(next);
+      onNotifyDone("Réinitialisation terminée.");
+    }}
+    onOpenLogs={() => onSelectSection("logs")}
+  />
+{/if}

@@ -5,6 +5,7 @@
     generatePasswords,
     getCustomModulesCatalog,
     openExternalUrl,
+    openLocalFolder,
     pickFolder,
     revealDatabasePasswords,
     rotateDatabasePasswords,
@@ -22,6 +23,7 @@
     type PortCheckResult,
   } from "../lib/types";
   import ErrorCard from "./ErrorCard.svelte";
+  import Icon from "./Icon.svelte";
   import InfoTip from "./InfoTip.svelte";
   import { pushToast } from "../lib/toasts.svelte";
 
@@ -45,40 +47,79 @@
     onNotifyDone,
   }: Props = $props();
 
+  type IntervalUnit = "min" | "sec";
+
+  const INTERVAL_STEPS: { label: string; seconds: number | null }[] = [
+    { label: "1 min", seconds: 60 },
+    { label: "3 min", seconds: 180 },
+    { label: "5 min", seconds: 300 },
+    { label: "15 min", seconds: 900 },
+    { label: "30 min", seconds: 1800 },
+    { label: "Personnalisé", seconds: null },
+  ];
+
+  const KEEP_STEPS: { label: string; value: number | null }[] = [
+    { label: "1", value: 1 },
+    { label: "2", value: 2 },
+    { label: "3", value: 3 },
+    { label: "Personnalisé", value: null },
+  ];
+
+  function isIntervalPreset(sec: number): boolean {
+    return INTERVAL_STEPS.some((s) => s.seconds !== null && s.seconds === sec);
+  }
+
+  function isKeepPreset(val: number): boolean {
+    return KEEP_STEPS.some((s) => s.value !== null && s.value === val);
+  }
+
   let draft = $state<EnvSettings>(untrack(() => ({ ...snapshot.settings })));
   let modulesCatalog = $state<CustomModuleInfo[]>([]);
   let portCheck = $state<PortCheckResult | null>(null);
+
+  // Backup schedule UI helpers (harmonized with Backups.svelte)
+  let intervalCustomMode = $state(
+    untrack(() => !isIntervalPreset(snapshot.settings.ianseoBackupInterval)),
+  );
+  let keepCustomMode = $state(
+    untrack(() => !isKeepPreset(snapshot.settings.ianseoBackupKeep)),
+  );
+  let intervalUnit = $state<IntervalUnit>(
+    untrack(() =>
+      snapshot.settings.ianseoBackupInterval > 0 &&
+      snapshot.settings.ianseoBackupInterval % 60 !== 0
+        ? "sec"
+        : "min",
+    ),
+  );
+
+  // Modules filter & search
+  let moduleFilter = $state<"all" | "active">("all");
+  let moduleSearch = $state("");
 
   let busy = $state(false);
   let savingLifecyclePref = $state(false);
   let error = $state<AppError | null>(null);
   let confirmSwitchWs = $state(false);
 
+  // Database credentials & rotation
   let showDbPasswords = $state(false);
   let revealingPasswords = $state(false);
   let revealedPasswords = $state<GeneratedPasswords | null>(null);
-  let copiedField = $state<"mysql" | "root" | null>(null);
+  let copiedField = $state<"db" | "user" | "mysql" | "root" | null>(null);
   let showRotationPanel = $state(false);
   let newMysqlPassword = $state("");
   let newRootPassword = $state("");
   let showNewPasswords = $state(false);
 
-  async function updateDockerLifecycle(autoStart: boolean, stopOnExit: boolean) {
-    savingLifecyclePref = true;
-    error = null;
-    try {
-      const next = await setDockerLifecyclePrefs(autoStart, stopOnExit);
-      onUpdated(next);
-    } catch (e) {
-      error = normalizeAppError(e);
-    } finally {
-      savingLifecyclePref = false;
-    }
-  }
-
   const isDirty = $derived(JSON.stringify(draft) !== JSON.stringify(snapshot.settings));
   const dbLocked = $derived(snapshot.hasExistingDbVolume);
   const stackRunning = $derived(snapshot.services.some((s) => s.state === "running"));
+  const isBusy = $derived(busy || snapshot.activeOperation !== null);
+  const hasDefaultPasswords = $derived(
+    snapshot.securityWarnings.usesDefaultMysqlPassword ||
+      snapshot.securityWarnings.usesDefaultRootPassword,
+  );
 
   const selectedModuleIds = $derived.by(() => {
     const raw = (draft.ianseoModules || "none").trim();
@@ -94,6 +135,135 @@
     );
   });
 
+  const visibleModules = $derived.by(() => {
+    const q = moduleSearch.trim().toLowerCase();
+    return modulesCatalog.filter((mod) => {
+      if (moduleFilter === "active" && !selectedModuleIds.has(mod.id)) return false;
+      if (!q) return true;
+      return (
+        mod.label.toLowerCase().includes(q) ||
+        mod.description.toLowerCase().includes(q) ||
+        mod.id.toLowerCase().includes(q)
+      );
+    });
+  });
+
+  const customIntervalDisplay = $derived(
+    intervalUnit === "min"
+      ? Math.round((draft.ianseoBackupInterval / 60) * 10) / 10
+      : Math.max(0, Math.round(draft.ianseoBackupInterval)),
+  );
+
+  const intervalStepIndex = $derived.by(() => {
+    if (intervalCustomMode) return INTERVAL_STEPS.length - 1;
+    const idx = INTERVAL_STEPS.findIndex(
+      (s) => s.seconds !== null && s.seconds === draft.ianseoBackupInterval,
+    );
+    return idx >= 0 ? idx : INTERVAL_STEPS.length - 1;
+  });
+
+  const keepStepIndex = $derived.by(() => {
+    if (keepCustomMode) return KEEP_STEPS.length - 1;
+    const idx = KEEP_STEPS.findIndex((s) => s.value !== null && s.value === draft.ianseoBackupKeep);
+    return idx >= 0 ? idx : KEEP_STEPS.length - 1;
+  });
+
+  const backupScheduleSummary = $derived.by(() => {
+    if (!draft.ianseoBackupEnabled) return "Désactivée";
+    const s = draft.ianseoBackupInterval;
+    if (s <= 0) return "À l’arrêt uniquement";
+    if (s < 60) return `Toutes les ${s} s`;
+    if (s % 3600 === 0) {
+      const h = s / 3600;
+      return h === 1 ? "Toutes les heures" : `Toutes les ${h} h`;
+    }
+    if (s % 60 === 0) {
+      const m = s / 60;
+      return m === 1 ? "Toutes les minutes" : `Toutes les ${m} min`;
+    }
+    return `Toutes les ${Math.floor(s / 60)} min ${s % 60} s`;
+  });
+
+  function syncScheduleHelpersFrom(settings: EnvSettings) {
+    intervalCustomMode = !isIntervalPreset(settings.ianseoBackupInterval);
+    keepCustomMode = !isKeepPreset(settings.ianseoBackupKeep);
+    intervalUnit =
+      settings.ianseoBackupInterval > 0 && settings.ianseoBackupInterval % 60 !== 0 ? "sec" : "min";
+  }
+
+  function handleRadioKeydown(
+    event: KeyboardEvent,
+    currentIndex: number,
+    count: number,
+    onSelect: (nextIndex: number) => void,
+  ) {
+    let next: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      next = (currentIndex + 1) % count;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      next = (currentIndex - 1 + count) % count;
+    } else if (event.key === "Home") {
+      next = 0;
+    } else if (event.key === "End") {
+      next = count - 1;
+    }
+    if (next === null) return;
+    event.preventDefault();
+    onSelect(next);
+    const group = (event.currentTarget as HTMLElement | null)?.closest('[role="radiogroup"]');
+    const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)');
+    radios?.[next]?.focus();
+  }
+
+  function selectIntervalStep(index: number) {
+    const clamped = Math.max(0, Math.min(INTERVAL_STEPS.length - 1, Math.round(index)));
+    const step = INTERVAL_STEPS[clamped];
+    if (step.seconds === null) {
+      intervalCustomMode = true;
+      return;
+    }
+    intervalCustomMode = false;
+    draft.ianseoBackupInterval = step.seconds;
+    intervalUnit = step.seconds === 0 || step.seconds % 60 === 0 ? "min" : "sec";
+  }
+
+  function selectKeepStep(index: number) {
+    const clamped = Math.max(0, Math.min(KEEP_STEPS.length - 1, Math.round(index)));
+    const step = KEEP_STEPS[clamped];
+    if (step.value === null) {
+      keepCustomMode = true;
+      return;
+    }
+    keepCustomMode = false;
+    draft.ianseoBackupKeep = step.value;
+  }
+
+  function handleCustomIntervalInput(event: Event) {
+    const raw = Number((event.currentTarget as HTMLInputElement).value);
+    if (!Number.isFinite(raw) || raw < 0) {
+      draft.ianseoBackupInterval = 0;
+      return;
+    }
+    draft.ianseoBackupInterval = intervalUnit === "min" ? Math.round(raw * 60) : Math.round(raw);
+  }
+
+  function handleUnitChange(event: Event) {
+    intervalUnit = (event.currentTarget as HTMLSelectElement).value as IntervalUnit;
+  }
+
+  async function updateDockerLifecycle(autoStart: boolean, stopOnExit: boolean) {
+    savingLifecyclePref = true;
+    error = null;
+    try {
+      const next = await setDockerLifecyclePrefs(autoStart, stopOnExit);
+      onUpdated(next);
+    } catch (e) {
+      error = normalizeAppError(e);
+    } finally {
+      savingLifecyclePref = false;
+    }
+  }
+
   function toggleModule(id: string) {
     const next = new Set(selectedModuleIds);
     if (next.has(id)) {
@@ -107,7 +277,6 @@
       draft.ianseoModules = "all";
     } else {
       const ordered = modulesCatalog.map((m) => m.id).filter((mid) => next.has(mid));
-      // Keep any custom ID not present in the catalog just in case
       for (const extra of next) {
         if (!ordered.includes(extra)) ordered.push(extra);
       }
@@ -122,6 +291,7 @@
     if (incoming !== lastSnapshotJson) {
       if (!isDirty) {
         draft = { ...snapshot.settings };
+        syncScheduleHelpersFrom(snapshot.settings);
       }
       lastSnapshotJson = incoming;
     }
@@ -143,6 +313,7 @@
 
   function revertDraft() {
     draft = { ...snapshot.settings };
+    syncScheduleHelpersFrom(snapshot.settings);
     showDbPasswords = false;
     revealedPasswords = null;
     error = null;
@@ -181,12 +352,30 @@
     }
   }
 
+  async function handleOpenFolder(path: string) {
+    try {
+      await openLocalFolder(path);
+    } catch (e) {
+      pushToast({
+        tone: "warning",
+        title: "Ouverture du dossier impossible",
+        message: normalizeAppError(e).message,
+      });
+    }
+  }
+
   async function handleSave(applyNow: boolean) {
     busy = true;
     error = null;
     try {
-      const next = await saveEnvSettings(draft, applyNow);
+      const sanitized: EnvSettings = {
+        ...draft,
+        ianseoBackupInterval: Math.max(0, Math.round(draft.ianseoBackupInterval || 0)),
+        ianseoBackupKeep: Math.max(0, Math.min(200, Math.round(draft.ianseoBackupKeep || 0))),
+      };
+      const next = await saveEnvSettings(sanitized, applyNow);
       draft = { ...next.settings };
+      syncScheduleHelpersFrom(next.settings);
       lastSnapshotJson = JSON.stringify(next.settings);
       showDbPasswords = false;
       revealedPasswords = null;
@@ -253,7 +442,6 @@
         : field === "mysql"
           ? revealedPasswords.mysqlPassword
           : revealedPasswords.mysqlRootPassword;
-    // Empty input when previously masked (and not currently revealed) or matching revealed value -> keep unchanged sentinel
     let nextVal = raw;
     if (orig === MASKED_SECRET) {
       if ((raw === "" && !showDbPasswords) || (revealed !== null && raw === revealed)) {
@@ -267,12 +455,19 @@
     }
   }
 
-  async function copyPasswordField(field: "mysql" | "root") {
-    let val = field === "mysql" ? draft.mysqlPassword : draft.mysqlRootPassword;
-    if (val === MASKED_SECRET) {
-      const pwds = await ensureRevealedPasswords();
-      if (!pwds) return;
-      val = field === "mysql" ? pwds.mysqlPassword : pwds.mysqlRootPassword;
+  async function copyFieldValue(field: "db" | "user" | "mysql" | "root") {
+    let val = "";
+    if (field === "db") {
+      val = draft.mysqlDatabase;
+    } else if (field === "user") {
+      val = draft.mysqlUser;
+    } else {
+      val = field === "mysql" ? draft.mysqlPassword : draft.mysqlRootPassword;
+      if (val === MASKED_SECRET) {
+        const pwds = await ensureRevealedPasswords();
+        if (!pwds) return;
+        val = field === "mysql" ? pwds.mysqlPassword : pwds.mysqlRootPassword;
+      }
     }
     try {
       await navigator.clipboard.writeText(val);
@@ -283,7 +478,7 @@
     } catch {
       pushToast({
         tone: "warning",
-        message: "Impossible de copier le mot de passe dans le presse-papiers.",
+        message: "Impossible de copier la valeur dans le presse-papiers.",
       });
     }
   }
@@ -353,7 +548,7 @@
       case "backups":
         return {
           title: "Sauvegarde auto",
-          tip: "Fréquence, emplacement et historique des sauvegardes automatiques de vos compétitions.",
+          tip: "Fréquence, emplacement et options de synchronisation automatique des compétitions (.ianseo).",
         };
       case "modules":
         return {
@@ -363,312 +558,762 @@
       case "database":
         return {
           title: "Base de données",
-          tip: "Identifiants et rotation sécurisée des mots de passe MySQL (synchronise automatiquement MySQL, .env et Ianseo). Une fois la base initialisée, les champs sont verrouillés en lecture seule pour éviter toute erreur Access denied : utilisez le bouton de rotation sécurisée.",
+          tip: "Identifiants et rotation sécurisée des mots de passe MySQL (synchronise automatiquement MySQL, .env et Ianseo).",
         };
     }
   });
 </script>
 
-<div class="card">
-  <div
-    style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px;"
-  >
+<!-- En-tête de section (identique à Sauvegardes / Mise à jour) -->
+<section class="card">
+  <div class="page-head">
     <div class="title-row">
       <h1 style="font-size: 1.35rem;">{sectionMeta.title}</h1>
       <InfoTip label={`Aide : ${sectionMeta.title}`} text={sectionMeta.tip} />
     </div>
 
-    {#if isDirty}
-      <span class="badge badge--busy">
-        <span class="badge__dot"></span>
-        Non enregistré
-      </span>
-    {/if}
-  </div>
-
-  {#if error}
-    <div style="margin-bottom: 14px;">
-      <ErrorCard
-        {error}
-        busy={busy}
-        onRetry={() => handleSave(stackRunning)}
-        onOpenLogs={onOpenLogs}
-        onSwitchPort={(p) => {
-          draft.webPort = p;
-          verifyPort();
-          error = null;
-        }}
-      />
-    </div>
-  {/if}
-
-  {#if section === "network"}
-    <div class="field">
-      <div class="title-row">
-        <span class="field__label">Accès Wi-Fi et tablettes</span>
-        <InfoTip
-          label="Aide : Accès Wi-Fi et tablettes"
-          text="Choisissez si Ianseo est accessible depuis les tablettes d’arbitrage sur le même réseau Wi-Fi ou uniquement sur cet ordinateur."
-        />
-      </div>
-      <div class="grid-2">
-        <button
-          type="button"
-          aria-pressed={draft.webBindAddress === "0.0.0.0"}
-          class={["choice-card", draft.webBindAddress === "0.0.0.0" && "choice-card--selected"]}
-          onclick={() => (draft.webBindAddress = "0.0.0.0")}
-        >
-          <span class="choice-card__title">Réseau local (tablettes et arbitres)</span>
-          <span class="choice-card__desc">Accessible sur le même Wi-Fi ou Ethernet.</span>
-        </button>
-
-        <button
-          type="button"
-          aria-pressed={draft.webBindAddress === "127.0.0.1"}
-          class={["choice-card", draft.webBindAddress === "127.0.0.1" && "choice-card--selected"]}
-          onclick={() => (draft.webBindAddress = "127.0.0.1")}
-        >
-          <span class="choice-card__title">Cet ordinateur uniquement</span>
-          <span class="choice-card__desc">Privé, aucun accès depuis d’autres appareils.</span>
-        </button>
-      </div>
-      {#if draft.webBindAddress === "0.0.0.0"}
-        <span class="field__hint" style="margin-top: 4px;">
-          Astuce sécurité : utilisez ce mode uniquement sur le Wi-Fi privé du club ou un routeur dédié à la compétition (le trafic local est en HTTP).
+    <div class="page-head__meta">
+      {#if section === "network"}
+        <span class="status-dot-item status-dot-item--muted">
+          <span
+            class={[
+              "status-dot",
+              draft.webBindAddress === "0.0.0.0" ? "status-dot--healthy" : "status-dot--stopped",
+            ]}
+          ></span>
+          <span>{draft.webBindAddress === "0.0.0.0" ? "Wi-Fi actif" : "Local uniquement"}</span>
         </span>
-      {/if}
-    </div>
-
-    <div class="field" style="max-width: 320px;">
-      <div class="title-row">
-        <label for="settings-port">Port d’accès web</label>
-        <InfoTip
-          label="Aide : Port d’accès web"
-          text="Port utilisé dans l’adresse web (ex. 80 ou 8080). Changez-le uniquement si un autre programme l’occupe déjà."
-        />
-      </div>
-      <div class="input-row">
-        <input
-          id="settings-port"
-          type="number"
-          min="1"
-          max="65535"
-          class="input"
-          bind:value={draft.webPort}
-          onchange={verifyPort}
-        />
-        <button type="button" class="btn btn-secondary btn--sm" onclick={verifyPort}>Vérifier</button>
-      </div>
-      {#if portCheck}
-        {#if portCheck.available}
-          <span class="field__hint" style="color: var(--success-ink); font-weight: 600;">
-            Port {portCheck.port} disponible.
-          </span>
-        {:else}
-          <span class="field__hint" style="color: var(--warning-ink); font-weight: 600;">
-            Port {portCheck.port} occupé.
-            <button
-              type="button"
-              class="btn-link"
-              style="padding: 0 4px; font-size: inherit;"
-              onclick={() => {
-                draft.webPort = portCheck!.suggestedPort;
-                verifyPort();
-              }}
-            >
-              Utiliser {portCheck.suggestedPort}
-            </button>
-          </span>
-        {/if}
-      {/if}
-    </div>
-
-    <div class="subcard" style="margin-top: 14px;">
-      <div class="title-row" style="margin-bottom: 10px;">
-        <h2 style="font-size: 0.98rem;">Ouverture et fermeture</h2>
-        <InfoTip text="Préférences enregistrées immédiatement sans redémarrer Ianseo." />
-      </div>
-
-      <div class="field" style="margin-bottom: 8px;">
-        <label class="checkbox-row">
-          <input
-            type="checkbox"
-            checked={snapshot.autoStartDockerConsent}
-            disabled={savingLifecyclePref || busy}
-            onchange={() =>
-              updateDockerLifecycle(!snapshot.autoStartDockerConsent, snapshot.stopDockerOnExit)}
-          />
-          <span>Ouvrir automatiquement le moteur au démarrage de l’application</span>
-        </label>
-      </div>
-
-      <div class="field" style="margin-bottom: 10px;">
-        <label class="checkbox-row">
-          <input
-            type="checkbox"
-            checked={snapshot.stopDockerOnExit}
-            disabled={savingLifecyclePref || busy}
-            onchange={() =>
-              updateDockerLifecycle(snapshot.autoStartDockerConsent, !snapshot.stopDockerOnExit)}
-          />
-          <span>Arrêter automatiquement Ianseo sans demander en fermant la fenêtre</span>
-        </label>
-      </div>
-
-      {#if snapshot.workspace}
-        <div style="padding-top: 10px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
-          <span class="field__hint">
-            Dossier : <span class="mono">{snapshot.workspace.path}</span>
-          </span>
-          <button
-            type="button"
-            class="btn btn-secondary btn--sm"
-            disabled={busy}
-            onclick={() => (confirmSwitchWs = !confirmSwitchWs)}
-          >
-            Changer de dossier
-          </button>
-        </div>
-
-        {#if confirmSwitchWs}
-          <div class="confirm-drawer" style="margin-bottom: 0;">
-            <p style="font-size: 0.85rem; margin-bottom: 8px;">
-              Revenir à l’assistant pour choisir un autre dossier Ianseo ? Vos données actuelles restent intactes.
-            </p>
-            <div class="actions-row">
-              <button
-                type="button"
-                class="btn btn-primary btn--sm"
-                onclick={() => {
-                  confirmSwitchWs = false;
-                  onSwitchWorkspace();
-                }}
-              >
-                Confirmer
-              </button>
-              <button
-                type="button"
-                class="btn btn-secondary btn--sm"
-                onclick={() => (confirmSwitchWs = false)}
-              >
-                Annuler
-              </button>
-            </div>
-          </div>
-        {/if}
-      {/if}
-    </div>
-  {:else if section === "backups"}
-    <div class="field">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={draft.ianseoBackupEnabled} />
-        <span>Activer la sauvegarde automatique des compétitions au format natif (.ianseo)</span>
-      </label>
-      <span class="field__hint">
-        Les compétitions modifiées sont enregistrées automatiquement pendant la compétition, avant
-        chaque mise à jour et à l’arrêt du serveur.
-      </span>
-    </div>
-
-    <div class="field">
-      <label for="backup-dir">Dossier des sauvegardes sur cet ordinateur</label>
-      <div class="input-row">
-        <input id="backup-dir" class="input mono" bind:value={draft.ianseoBackupDir} />
-        <button type="button" class="btn btn-secondary" onclick={browseBackupDir}>
-          Parcourir…
-        </button>
-      </div>
-      <span class="field__hint">
-        Par défaut <span class="mono">./backups</span> dans votre dossier d’installation.
-      </span>
-    </div>
-
-    <div class="grid-2">
-      <div class="field">
-        <label for="backup-interval">Fréquence de vérification (en secondes)</label>
-        <input
-          id="backup-interval"
-          type="number"
-          min="0"
-          step="30"
-          class="input"
-          bind:value={draft.ianseoBackupInterval}
-        />
-        <span class="field__hint">
-          Défaut : 300 s (5 minutes). Indiquez 0 pour sauvegarder uniquement à l’arrêt et avant mise
-          à jour.
+      {:else if section === "backups"}
+        <span class="status-dot-item status-dot-item--muted">
+          <span
+            class={[
+              "status-dot",
+              draft.ianseoBackupEnabled ? "status-dot--healthy" : "status-dot--stopped",
+            ]}
+          ></span>
+          <span>{backupScheduleSummary}</span>
         </span>
-      </div>
-
-      <div class="field">
-        <label for="backup-keep">Nombre de versions d’historique conservées par compétition</label>
-        <input
-          id="backup-keep"
-          type="number"
-          min="0"
-          max="200"
-          class="input"
-          bind:value={draft.ianseoBackupKeep}
-        />
-        <span class="field__hint">
-          Conservées dans <span class="mono">backups/history/</span> (défaut : 10).
-        </span>
-      </div>
-    </div>
-
-    <div class="field">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={draft.ianseoBackupPictures} />
-        <span>Inclure les photos, logos et drapeaux dans les fichiers .ianseo</span>
-      </label>
-    </div>
-
-    <div class="field">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={draft.ianseoAutoImport} />
-        <span>Réimporter automatiquement les fichiers .ianseo au démarrage du serveur</span>
-      </label>
-      <span class="field__hint">
-        Permet de restaurer automatiquement vos compétitions après une réinitialisation technique ou
-        un dépôt manuel dans <span class="mono">backups/competitions/</span>.
-      </span>
-    </div>
-
-    <div class="field">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={draft.ianseoImportOverwrite} />
-        <span>
-          Mettre à jour une compétition existante si son fichier .ianseo a changé sur le disque
-          (avec copie de sécurité préalable dans l’historique)
-        </span>
-      </label>
-    </div>
-  {:else if section === "modules"}
-    <div
-      style="display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px;"
-    >
-      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-        <span class="status-dot-item status-dot-item--muted" style="margin-right: 4px;">
+      {:else if section === "modules"}
+        <span class="status-dot-item status-dot-item--muted">
           <span
             class={[
               "status-dot",
               selectedModuleIds.size > 0 ? "status-dot--healthy" : "status-dot--stopped",
             ]}
           ></span>
-          <span>
+          <span class="tabular">
             {#if selectedModuleIds.size === 0}
               Aucun module actif
             {:else if draft.ianseoModules === "all" || (modulesCatalog.length > 0 && selectedModuleIds.size >= modulesCatalog.length)}
               Tous activés ({selectedModuleIds.size})
             {:else}
-              {selectedModuleIds.size} / {modulesCatalog.length} activé{selectedModuleIds.size > 1 ? "s" : ""}
+              {selectedModuleIds.size} / {modulesCatalog.length} activé{selectedModuleIds.size > 1
+                ? "s"
+                : ""}
             {/if}
           </span>
         </span>
+
+        <div class="seg-track" role="radiogroup" aria-label="Langue des modules">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={draft.ianseoModulesLang === "fr"}
+            tabindex={draft.ianseoModulesLang === "fr" ? 0 : -1}
+            class={["seg-btn", draft.ianseoModulesLang === "fr" && "seg-btn--active"]}
+            onclick={() => (draft.ianseoModulesLang = "fr")}
+            onkeydown={(e) =>
+              handleRadioKeydown(e, 0, 2, (next) => {
+                draft.ianseoModulesLang = next === 0 ? "fr" : "en";
+              })}
+          >
+            FR
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={draft.ianseoModulesLang === "en"}
+            tabindex={draft.ianseoModulesLang === "en" ? 0 : -1}
+            class={["seg-btn", draft.ianseoModulesLang === "en" && "seg-btn--active"]}
+            onclick={() => (draft.ianseoModulesLang = "en")}
+            onkeydown={(e) =>
+              handleRadioKeydown(e, 1, 2, (next) => {
+                draft.ianseoModulesLang = next === 0 ? "fr" : "en";
+              })}
+          >
+            EN
+          </button>
+        </div>
+      {:else if section === "database"}
+        <span class="status-dot-item status-dot-item--muted">
+          <span
+            class={["status-dot", dbLocked ? "status-dot--healthy" : "status-dot--stopped"]}
+          ></span>
+          <span>{dbLocked ? "Base initialisée" : "Non initialisée"}</span>
+        </span>
+
         <button
           type="button"
           class="btn btn-secondary btn--sm"
-          disabled={draft.ianseoModules === "all"}
+          disabled={revealingPasswords}
+          onclick={toggleShowDbPasswords}
+        >
+          <Icon name={showDbPasswords ? "eye-off" : "eye"} size={15} />
+          <span>
+            {#if revealingPasswords}
+              Chargement…
+            {:else if showDbPasswords}
+              Masquer
+            {:else}
+              Afficher
+            {/if}
+          </span>
+        </button>
+      {/if}
+
+      {#if isDirty}
+        <span class="badge badge--busy">
+          <span class="badge__dot"></span>
+          Non enregistré
+        </span>
+      {/if}
+    </div>
+  </div>
+</section>
+
+{#if error}
+  <div class="stack-gap">
+    <ErrorCard
+      {error}
+      busy={isBusy}
+      onRetry={() => handleSave(stackRunning)}
+      onOpenLogs={onOpenLogs}
+      onSwitchPort={(p) => {
+        draft.webPort = p;
+        verifyPort();
+        error = null;
+      }}
+    />
+  </div>
+{/if}
+
+<!-- ======================================================================
+     SECTION 1 : ACCÈS RÉSEAU
+     ====================================================================== -->
+{#if section === "network"}
+  <!-- Carte 1 : Visibilité réseau & port web -->
+  <section class="card stack-gap">
+    <div class="card-head">
+      <div class="title-row">
+        <Icon name="wifi" size={17} />
+        <h2 style="font-size: 1.05rem;">Visibilité et port web</h2>
+        <InfoTip
+          label="Aide : Visibilité et port web"
+          text="Choisissez si Ianseo est accessible depuis les tablettes d’arbitrage sur le même réseau Wi-Fi ou uniquement sur cet ordinateur."
+        />
+      </div>
+    </div>
+
+    <div class="grid-2" role="radiogroup" aria-label="Visibilité réseau d’Ianseo">
+      <button
+        type="button"
+        role="radio"
+        aria-checked={draft.webBindAddress === "0.0.0.0"}
+        tabindex={draft.webBindAddress === "0.0.0.0" ? 0 : -1}
+        class={[
+          "choice-card",
+          "choice-card--rich",
+          draft.webBindAddress === "0.0.0.0" && "choice-card--selected",
+        ]}
+        onclick={() => (draft.webBindAddress = "0.0.0.0")}
+        onkeydown={(e) =>
+          handleRadioKeydown(e, 0, 2, (next) => {
+            draft.webBindAddress = next === 0 ? "0.0.0.0" : "127.0.0.1";
+          })}
+      >
+        <div class="choice-card__top">
+          <div class="choice-card__lead">
+            <span class="choice-card__icon">
+              <Icon name="wifi" size={17} />
+            </span>
+            <span class="choice-card__title">Réseau local (Wi-Fi / tablettes)</span>
+          </div>
+          <span class="choice-card__check" aria-hidden="true">
+            <Icon name="check" size={12} />
+          </span>
+        </div>
+        <span class="choice-card__desc">
+          Accessible depuis les tablettes et arbitres connectés au même réseau local.
+        </span>
+      </button>
+
+      <button
+        type="button"
+        role="radio"
+        aria-checked={draft.webBindAddress === "127.0.0.1"}
+        tabindex={draft.webBindAddress === "127.0.0.1" ? 0 : -1}
+        class={[
+          "choice-card",
+          "choice-card--rich",
+          draft.webBindAddress === "127.0.0.1" && "choice-card--selected",
+        ]}
+        onclick={() => (draft.webBindAddress = "127.0.0.1")}
+        onkeydown={(e) =>
+          handleRadioKeydown(e, 1, 2, (next) => {
+            draft.webBindAddress = next === 0 ? "0.0.0.0" : "127.0.0.1";
+          })}
+      >
+        <div class="choice-card__top">
+          <div class="choice-card__lead">
+            <span class="choice-card__icon">
+              <Icon name="lock" size={17} />
+            </span>
+            <span class="choice-card__title">Cet ordinateur uniquement</span>
+          </div>
+          <span class="choice-card__check" aria-hidden="true">
+            <Icon name="check" size={12} />
+          </span>
+        </div>
+        <span class="choice-card__desc">
+          Mode privé, aucun accès réseau depuis d’autres appareils.
+        </span>
+      </button>
+    </div>
+
+    {#if draft.webBindAddress === "0.0.0.0"}
+      <div class="inline-note inline-note--info">
+        <Icon name="shield" size={15} />
+        <span>
+          Utilisez un Wi-Fi privé dédié à la compétition (évitez les Wi-Fi publics ouverts, car le
+          trafic local est en HTTP).
+        </span>
+      </div>
+    {/if}
+
+    <div class="pref-list" style="margin-top: 14px;">
+      <div class="pref-row">
+        <div class="pref-row__info">
+          <div class="pref-row__title">
+            <label for="settings-port">Port d’accès web</label>
+            <InfoTip
+              label="Aide : Port d’accès web"
+              text="Port utilisé dans l’adresse web (ex. 80 ou 8080). Changez-le uniquement si un autre programme l’occupe déjà."
+            />
+          </div>
+          <span class="pref-row__desc">
+            {#if portCheck}
+              {#if portCheck.available}
+                <span style="color: var(--success-ink); font-weight: 600;">
+                  Port {portCheck.port} disponible.
+                </span>
+              {:else}
+                <span style="color: var(--warning-ink); font-weight: 600;">
+                  Port {portCheck.port} occupé.
+                </span>
+                <button
+                  type="button"
+                  class="btn-link"
+                  style="padding: 0 4px; font-size: inherit;"
+                  onclick={() => {
+                    draft.webPort = portCheck!.suggestedPort;
+                    verifyPort();
+                  }}
+                >
+                  Utiliser {portCheck.suggestedPort}
+                </button>
+              {/if}
+            {:else}
+              Adresse locale : <span class="mono">{snapshot.localUrl}</span>
+            {/if}
+          </span>
+        </div>
+
+        <div class="pref-row__control">
+          <input
+            id="settings-port"
+            type="number"
+            min="1"
+            max="65535"
+            class="input mono tabular"
+            style="width: 108px; padding: 6px 10px;"
+            bind:value={draft.webPort}
+            onchange={verifyPort}
+          />
+          <button type="button" class="btn btn-secondary btn--sm" onclick={verifyPort}>
+            <Icon name="check-circle" size={14} />
+            <span>Vérifier</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Carte 2 : Comportement à l'ouverture et à la fermeture -->
+  <section class="card stack-gap">
+    <div class="card-head">
+      <div class="title-row">
+        <Icon name="monitor" size={17} />
+        <h2 style="font-size: 1.05rem;">Ouverture et fermeture</h2>
+        <InfoTip
+          label="Aide : Ouverture et fermeture"
+          text="Préférences enregistrées immédiatement sans redémarrer Ianseo."
+        />
+      </div>
+    </div>
+
+    <div class="pref-list">
+      <div class="pref-row">
+        <div class="pref-row__info">
+          <span class="pref-row__title">Ouvrir le moteur Docker au démarrage</span>
+          <span class="pref-row__desc">
+            Lance automatiquement Docker à l’ouverture d’Ianseo Docker sans redemander.
+          </span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={snapshot.autoStartDockerConsent}
+          aria-label="Ouvrir automatiquement le moteur Docker au démarrage"
+          class={["switch", snapshot.autoStartDockerConsent && "switch--on"]}
+          disabled={savingLifecyclePref || isBusy}
+          onclick={() =>
+            updateDockerLifecycle(!snapshot.autoStartDockerConsent, snapshot.stopDockerOnExit)}
+        >
+          <span class="switch__thumb"></span>
+        </button>
+      </div>
+
+      <div class="pref-row">
+        <div class="pref-row__info">
+          <span class="pref-row__title">Arrêter Ianseo automatiquement à la fermeture</span>
+          <span class="pref-row__desc">
+            Sauvegarde et coupe les conteneurs sans afficher la confirmation en fermant la fenêtre.
+          </span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={snapshot.stopDockerOnExit}
+          aria-label="Arrêter automatiquement Ianseo en fermant la fenêtre"
+          class={["switch", snapshot.stopDockerOnExit && "switch--on"]}
+          disabled={savingLifecyclePref || isBusy}
+          onclick={() =>
+            updateDockerLifecycle(snapshot.autoStartDockerConsent, !snapshot.stopDockerOnExit)}
+        >
+          <span class="switch__thumb"></span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Carte 3 : Dossier d'installation -->
+  {#if snapshot.workspace}
+    <section class="card stack-gap">
+      <div class="card-head">
+        <div class="title-row">
+          <Icon name="folder" size={17} />
+          <h2 style="font-size: 1.05rem;">Dossier d’installation</h2>
+          <InfoTip
+            label="Aide : Dossier d’installation"
+            text="Contient votre configuration .env, Docker Compose et vos sauvegardes locales."
+          />
+        </div>
+      </div>
+
+      <div class="pref-list">
+        <div class="pref-row">
+          <div class="pref-row__info">
+            <span class="path-chip">{snapshot.workspace.path}</span>
+          </div>
+          <div class="pref-row__control">
+            <button
+              type="button"
+              class="icon-btn icon-btn--sm"
+              aria-label="Ouvrir le dossier d’installation"
+              title="Ouvrir le dossier"
+              onclick={() => handleOpenFolder(snapshot.workspace!.path)}
+            >
+              <Icon name="folder" size={15} />
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary btn--sm"
+              disabled={isBusy}
+              onclick={() => (confirmSwitchWs = !confirmSwitchWs)}
+            >
+              Changer de dossier
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {#if confirmSwitchWs}
+        <div class="confirm-drawer" style="margin-bottom: 0;">
+          <p style="font-size: 0.85rem; margin-bottom: 8px;">
+            Revenir à l’assistant pour choisir un autre dossier Ianseo ? Vos données actuelles
+            restent intactes.
+          </p>
+          <div class="actions-row">
+            <button
+              type="button"
+              class="btn btn-primary btn--sm"
+              onclick={() => {
+                confirmSwitchWs = false;
+                onSwitchWorkspace();
+              }}
+            >
+              Confirmer
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary btn--sm"
+              onclick={() => (confirmSwitchWs = false)}
+            >
+              Annuler
+            </button>
+          </div>
+        </div>
+      {/if}
+    </section>
+  {/if}
+
+<!-- ======================================================================
+     SECTION 2 : SAUVEGARDE AUTO (harmonisée avec Backups.svelte)
+     ====================================================================== -->
+{:else if section === "backups"}
+  <!-- Carte 1 : Fréquence et historique (pilules segmentées style Arcane) -->
+  <section class="card stack-gap">
+    <div class="card-head">
+      <div class="title-row">
+        <Icon name="clock" size={17} />
+        <h2 style="font-size: 1.05rem;">Fréquence et historique</h2>
+        <InfoTip
+          label="Aide : Fréquence et historique"
+          text="Définit l’intervalle auquel Ianseo enregistre automatiquement les compétitions modifiées et le nombre de copies conservées dans backups/history/."
+        />
+      </div>
+    </div>
+
+    <div class="seg-list">
+      <!-- Activation -->
+      <div class="seg-row">
+        <div class="seg-row__main">
+          <div class="title-row">
+            <span class="seg-row__label">Sauvegarde automatique</span>
+            <InfoTip
+              label="Aide : Sauvegarde automatique"
+              text="Enregistre automatiquement les compétitions (.ianseo) modifiées pendant la compétition, avant chaque mise à jour et à l’arrêt."
+            />
+          </div>
+
+          <div class="seg-track" role="radiogroup" aria-label="Activer la sauvegarde automatique">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!draft.ianseoBackupEnabled}
+              tabindex={!draft.ianseoBackupEnabled ? 0 : -1}
+              class={["seg-btn", !draft.ianseoBackupEnabled && "seg-btn--active"]}
+              disabled={isBusy}
+              onclick={() => (draft.ianseoBackupEnabled = false)}
+              onkeydown={(e) =>
+                handleRadioKeydown(e, 0, 2, (next) => {
+                  draft.ianseoBackupEnabled = next === 1;
+                })}
+            >
+              Désactivée
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={draft.ianseoBackupEnabled}
+              tabindex={draft.ianseoBackupEnabled ? 0 : -1}
+              class={["seg-btn", draft.ianseoBackupEnabled && "seg-btn--active"]}
+              disabled={isBusy}
+              onclick={() => (draft.ianseoBackupEnabled = true)}
+              onkeydown={(e) =>
+                handleRadioKeydown(e, 1, 2, (next) => {
+                  draft.ianseoBackupEnabled = next === 1;
+                })}
+            >
+              Activée
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Intervalle -->
+      <div class={["seg-row", !draft.ianseoBackupEnabled && "seg-row--disabled"]}>
+        <div class="seg-row__main">
+          <div class="title-row">
+            <span class="seg-row__label">Intervalle</span>
+            <InfoTip
+              label="Aide : Intervalle de sauvegarde"
+              text="Fréquence entre deux sauvegardes automatiques. Choisissez Personnalisé pour définir une durée précise ou 0 (sauvegarde à l’arrêt uniquement)."
+            />
+          </div>
+
+          <div class="seg-track" role="radiogroup" aria-label="Intervalle entre deux sauvegardes">
+            {#each INTERVAL_STEPS as step, idx}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={idx === intervalStepIndex}
+                tabindex={idx === intervalStepIndex ? 0 : -1}
+                class={["seg-btn", idx === intervalStepIndex && "seg-btn--active"]}
+                disabled={!draft.ianseoBackupEnabled || isBusy}
+                onclick={() => selectIntervalStep(idx)}
+                onkeydown={(e) =>
+                  handleRadioKeydown(e, idx, INTERVAL_STEPS.length, (next) =>
+                    selectIntervalStep(next),
+                  )}
+              >
+                {step.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        {#if intervalStepIndex === INTERVAL_STEPS.length - 1}
+          <div class="seg-row__custom">
+            <div class="schedule-custom-row" style="margin-top: 0;">
+              <label for="settings-custom-interval" class="field__hint" style="font-weight: 600;">
+                Durée :
+              </label>
+              <input
+                id="settings-custom-interval"
+                type="number"
+                min="0"
+                step={intervalUnit === "min" ? 1 : 30}
+                class="input tabular"
+                disabled={!draft.ianseoBackupEnabled || isBusy}
+                value={customIntervalDisplay}
+                oninput={handleCustomIntervalInput}
+              />
+              <select
+                aria-label="Unité de temps"
+                class="input"
+                disabled={!draft.ianseoBackupEnabled || isBusy}
+                value={intervalUnit}
+                onchange={handleUnitChange}
+              >
+                <option value="min">minutes</option>
+                <option value="sec">secondes</option>
+              </select>
+            </div>
+            <span class="field__hint">
+              0 = sauvegarde uniquement à l’arrêt du serveur et avant chaque mise à jour.
+            </span>
+          </div>
+        {/if}
+      </div>
+
+      <!-- Versions conservées -->
+      <div class={["seg-row", !draft.ianseoBackupEnabled && "seg-row--disabled"]}>
+        <div class="seg-row__main">
+          <div class="title-row">
+            <span class="seg-row__label">Versions conservées</span>
+            <InfoTip
+              label="Aide : Versions conservées"
+              text="Nombre d’anciennes copies conservées par compétition dans backups/history/ (0 = désactivé, max 200)."
+            />
+          </div>
+
+          <div class="seg-track" role="radiogroup" aria-label="Versions conservées par compétition">
+            {#each KEEP_STEPS as step, idx}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={idx === keepStepIndex}
+                tabindex={idx === keepStepIndex ? 0 : -1}
+                class={["seg-btn", idx === keepStepIndex && "seg-btn--active"]}
+                disabled={!draft.ianseoBackupEnabled || isBusy}
+                onclick={() => selectKeepStep(idx)}
+                onkeydown={(e) =>
+                  handleRadioKeydown(e, idx, KEEP_STEPS.length, (next) => selectKeepStep(next))}
+              >
+                {step.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        {#if keepStepIndex === KEEP_STEPS.length - 1}
+          <div class="seg-row__custom">
+            <div class="schedule-custom-row" style="margin-top: 0;">
+              <label for="backup-keep" class="field__hint" style="font-weight: 600;">
+                Nombre :
+              </label>
+              <input
+                id="backup-keep"
+                type="number"
+                min="0"
+                max="200"
+                class="input tabular"
+                style="width: 100px;"
+                disabled={!draft.ianseoBackupEnabled || isBusy}
+                bind:value={draft.ianseoBackupKeep}
+              />
+              <span class="field__hint">versions (0 = désactivé, max 200)</span>
+            </div>
+          </div>
+        {/if}
+      </div>
+    </div>
+  </section>
+
+  <!-- Carte 2 : Emplacement et options de synchronisation -->
+  <section class="card stack-gap">
+    <div class="card-head">
+      <div class="title-row">
+        <Icon name="archive" size={17} />
+        <h2 style="font-size: 1.05rem;">Emplacement et synchronisation</h2>
+        <InfoTip
+          label="Aide : Emplacement et synchronisation"
+          text="Choisissez le dossier local des fichiers .ianseo et le comportement lors du démarrage ou d’une modification manuelle sur disque."
+        />
+      </div>
+    </div>
+
+    <div class="pref-list">
+      <div class="pref-row pref-row--column">
+        <div class="pref-row__info">
+          <label for="backup-dir" class="pref-row__title">Dossier des sauvegardes</label>
+          <span class="pref-row__desc">
+            Par défaut <span class="mono">./backups</span> dans votre dossier d’installation.
+          </span>
+        </div>
+        <div class="input-row">
+          <input id="backup-dir" class="input mono" bind:value={draft.ianseoBackupDir} />
+          <button type="button" class="btn btn-secondary btn--sm" onclick={browseBackupDir}>
+            <Icon name="folder" size={14} />
+            <span>Parcourir…</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="pref-row">
+        <div class="pref-row__info">
+          <span class="pref-row__title">Photos, logos et drapeaux</span>
+          <span class="pref-row__desc">
+            Inclut les médias des archers et clubs à l’intérieur des fichiers <span class="mono">.ianseo</span>.
+          </span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={draft.ianseoBackupPictures}
+          aria-label="Inclure les photos, logos et drapeaux dans les fichiers .ianseo"
+          class={["switch", draft.ianseoBackupPictures && "switch--on"]}
+          disabled={isBusy}
+          onclick={() => (draft.ianseoBackupPictures = !draft.ianseoBackupPictures)}
+        >
+          <span class="switch__thumb"></span>
+        </button>
+      </div>
+
+      <div class="pref-row">
+        <div class="pref-row__info">
+          <span class="pref-row__title">Réimport automatique au démarrage</span>
+          <span class="pref-row__desc">
+            Restaure les fichiers <span class="mono">.ianseo</span> présents dans
+            <span class="mono">backups/competitions/</span> après une réinitialisation ou un dépôt manuel.
+          </span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={draft.ianseoAutoImport}
+          aria-label="Réimporter automatiquement les fichiers .ianseo au démarrage"
+          class={["switch", draft.ianseoAutoImport && "switch--on"]}
+          disabled={isBusy}
+          onclick={() => (draft.ianseoAutoImport = !draft.ianseoAutoImport)}
+        >
+          <span class="switch__thumb"></span>
+        </button>
+      </div>
+
+      <div class="pref-row">
+        <div class="pref-row__info">
+          <span class="pref-row__title">Synchroniser les fichiers modifiés sur disque</span>
+          <span class="pref-row__desc">
+            Met à jour une compétition existante si son fichier <span class="mono">.ianseo</span> a
+            changé (avec copie de sécurité préalable dans l’historique).
+          </span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={draft.ianseoImportOverwrite}
+          aria-label="Mettre à jour une compétition si son fichier .ianseo a changé"
+          class={["switch", draft.ianseoImportOverwrite && "switch--on"]}
+          disabled={isBusy}
+          onclick={() => (draft.ianseoImportOverwrite = !draft.ianseoImportOverwrite)}
+        >
+          <span class="switch__thumb"></span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+<!-- ======================================================================
+     SECTION 3 : MODULES TIERS
+     ====================================================================== -->
+{:else if section === "modules"}
+  <section class="card stack-gap">
+    <div class="comp-toolbar">
+      <div class="title-row">
+        <Icon name="puzzle" size={17} />
+        <h2 style="font-size: 1.05rem;">Catalogue IanseoModules</h2>
+      </div>
+
+      <div class="comp-toolbar__controls">
+        {#if selectedModuleIds.size > 0}
+          <div class="filter-group" role="group" aria-label="Filtrer les modules">
+            <button
+              type="button"
+              aria-pressed={moduleFilter === "all"}
+              class={["filter-pill", moduleFilter === "all" && "filter-pill--active"]}
+              onclick={() => (moduleFilter = "all")}
+            >
+              Tous ({modulesCatalog.length})
+            </button>
+            <button
+              type="button"
+              aria-pressed={moduleFilter === "active"}
+              class={["filter-pill", moduleFilter === "active" && "filter-pill--active"]}
+              onclick={() => (moduleFilter = "active")}
+            >
+              Activés ({selectedModuleIds.size})
+            </button>
+          </div>
+        {/if}
+
+        <div class="activity-search" style="width: 210px; max-width: 100%;">
+          <Icon name="search" size={14} />
+          <input
+            type="search"
+            class="activity-search__input"
+            aria-label="Rechercher un module"
+            placeholder="Rechercher un module…"
+            bind:value={moduleSearch}
+          />
+          {#if moduleSearch}
+            <button
+              type="button"
+              class="sonner-toast__close"
+              style="width: 22px; height: 22px;"
+              aria-label="Effacer la recherche"
+              onclick={() => (moduleSearch = "")}
+            >
+              <Icon name="x" size={12} />
+            </button>
+          {/if}
+        </div>
+
+        <button
+          type="button"
+          class="btn btn-secondary btn--sm"
+          disabled={draft.ianseoModules === "all" || modulesCatalog.length === 0}
           onclick={() => (draft.ianseoModules = "all")}
         >
           Tout activer
@@ -682,83 +1327,227 @@
           Tout désactiver
         </button>
       </div>
+    </div>
 
-      <div class="field" style="margin-bottom: 0; min-width: 170px;">
-        <label for="modules-lang">Langue des modules</label>
-        <select id="modules-lang" class="input" bind:value={draft.ianseoModulesLang}>
-          <option value="fr">Français</option>
-          <option value="en">Anglais</option>
-        </select>
+    {#if visibleModules.length === 0}
+      <div class="empty-state">
+        <span class="empty-state__icon">
+          <Icon name="puzzle" size={18} />
+        </span>
+        <span class="empty-state__title">Aucun module ne correspond à ce filtre</span>
+        <span class="field__hint">Essayez un autre mot-clé ou affichez tous les modules.</span>
+        {#if moduleSearch || moduleFilter !== "all"}
+          <button
+            type="button"
+            class="btn btn-secondary btn--sm"
+            style="margin-top: 4px;"
+            onclick={() => {
+              moduleSearch = "";
+              moduleFilter = "all";
+            }}
+          >
+            Réinitialiser les filtres
+          </button>
+        {/if}
+      </div>
+    {:else}
+      <div class="modules-grid">
+        {#each visibleModules as mod (mod.id)}
+          <div class={["module-card", selectedModuleIds.has(mod.id) && "module-card--selected"]}>
+            <div>
+              <div class="module-card__head">
+                <span class="module-card__title">{mod.label}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={selectedModuleIds.has(mod.id)}
+                  aria-label={`${selectedModuleIds.has(mod.id) ? "Désactiver" : "Activer"} le module ${mod.label}`}
+                  class={["switch", "switch--sm", selectedModuleIds.has(mod.id) && "switch--on"]}
+                  disabled={isBusy}
+                  onclick={() => toggleModule(mod.id)}
+                >
+                  <span class="switch__thumb"></span>
+                </button>
+              </div>
+              <p class="module-card__desc" style="margin-top: 6px;">{mod.description}</p>
+            </div>
+
+            <div class="module-card__footer">
+              <span class="module-card__id">{mod.id}</span>
+              <button
+                type="button"
+                class="btn-link"
+                style="padding: 2px 4px; font-size: 0.8rem;"
+                onclick={() => handleOpenReadme(mod.readmeUrl)}
+              >
+                <span>Documentation</span>
+                <Icon name="external" size={12} />
+              </button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </section>
+
+<!-- ======================================================================
+     SECTION 4 : BASE DE DONNÉES
+     ====================================================================== -->
+{:else if section === "database"}
+  {#if hasDefaultPasswords}
+    <section class="card card--warning stack-gap">
+      <div class="page-head">
+        <div class="pref-row__info">
+          <div class="title-row">
+            <Icon name="shield" size={16} />
+            <h2 style="font-size: 0.98rem;">Mots de passe par défaut détectés</h2>
+          </div>
+          <p class="field__hint" style="margin-top: 3px;">
+            Personnalisez les mots de passe MySQL avant toute compétition sur un réseau Wi-Fi partagé.
+          </p>
+        </div>
+
+        {#if dbLocked && !showRotationPanel}
+          <button
+            type="button"
+            class="btn btn-primary btn--sm"
+            disabled={isBusy || !stackRunning}
+            onclick={openPasswordRotation}
+          >
+            <Icon name="key" size={14} />
+            <span>Sécuriser maintenant</span>
+          </button>
+        {/if}
+      </div>
+    </section>
+  {/if}
+
+  <!-- Carte 1 : Identifiants MySQL -->
+  <section class="card stack-gap">
+    <div class="card-head">
+      <div class="title-row">
+        <Icon name="database" size={17} />
+        <h2 style="font-size: 1.05rem;">Identifiants MySQL</h2>
+        <InfoTip
+          label="Aide : Identifiants MySQL"
+          text={dbLocked
+            ? "Une fois la base initialisée, les identifiants sont verrouillés en lecture seule pour éviter toute erreur Access denied. Utilisez la rotation sécurisée ci-dessous pour les modifier."
+            : "Définissez les identifiants initiaux avant la première création du volume MySQL."}
+        />
       </div>
     </div>
 
-    <div class="modules-grid">
-      {#each modulesCatalog as mod}
-        <div
-          class={[
-            "module-card",
-            selectedModuleIds.has(mod.id) && "module-card--selected",
-          ]}
-        >
-          <div>
-            <strong style="font-size: 0.92rem; display: block;">{mod.label}</strong>
-            <p class="field__hint" style="margin-top: 3px; font-size: 0.82rem;">{mod.description}</p>
+    {#if dbLocked}
+      <div class="pref-list">
+        <div class="pref-row">
+          <div class="pref-row__info">
+            <span class="pref-row__title">Nom de la base</span>
+            <span class="pref-row__desc">Base MySQL utilisée par Ianseo.</span>
           </div>
-          <div class="module-card__footer">
+          <div class="pref-row__control">
+            <span class="cred-value">{draft.mysqlDatabase}</span>
             <button
               type="button"
-              class={[
-                "btn",
-                selectedModuleIds.has(mod.id) ? "btn-primary" : "btn-secondary",
-                "btn--sm",
-              ]}
-              style="white-space: nowrap;"
-              aria-pressed={selectedModuleIds.has(mod.id)}
-              onclick={() => toggleModule(mod.id)}
+              class="icon-btn icon-btn--sm"
+              aria-label="Copier le nom de la base"
+              title={copiedField === "db" ? "Copié" : "Copier"}
+              onclick={() => copyFieldValue("db")}
             >
-              {selectedModuleIds.has(mod.id) ? "Activé ✓" : "Activer"}
-            </button>
-            <button
-              type="button"
-              class="btn-link"
-              style="white-space: nowrap; font-size: 0.82rem;"
-              onclick={() => handleOpenReadme(mod.readmeUrl)}
-            >
-              Aide
+              <Icon name={copiedField === "db" ? "check" : "copy"} size={14} />
             </button>
           </div>
         </div>
-      {/each}
-    </div>
-  {:else if section === "database"}
-    <div class="grid-2">
-      <div class="field">
-        <label for="db-name">Nom de la base de données</label>
-        <input id="db-name" class="input mono" disabled={dbLocked} bind:value={draft.mysqlDatabase} />
-      </div>
 
-      <div class="field">
-        <label for="db-user">Utilisateur de la base</label>
-        <input id="db-user" class="input mono" disabled={dbLocked} bind:value={draft.mysqlUser} />
-      </div>
-    </div>
+        <div class="pref-row">
+          <div class="pref-row__info">
+            <span class="pref-row__title">Utilisateur applicatif</span>
+            <span class="pref-row__desc">Compte utilisé par le serveur web PHP.</span>
+          </div>
+          <div class="pref-row__control">
+            <span class="cred-value">{draft.mysqlUser}</span>
+            <button
+              type="button"
+              class="icon-btn icon-btn--sm"
+              aria-label="Copier l’utilisateur MySQL"
+              title={copiedField === "user" ? "Copié" : "Copier"}
+              onclick={() => copyFieldValue("user")}
+            >
+              <Icon name={copiedField === "user" ? "check" : "copy"} size={14} />
+            </button>
+          </div>
+        </div>
 
-    <div class="grid-2">
-      <div class="field">
-        <label for="db-pass">Mot de passe applicatif</label>
-        <div class="input-row">
-          {#if dbLocked}
-            <input
-              id="db-pass"
-              type={showDbPasswords ? "text" : "password"}
-              class="input mono"
-              autocomplete="off"
-              disabled
-              value={showDbPasswords && revealedPasswords
+        <div class="pref-row">
+          <div class="pref-row__info">
+            <span class="pref-row__title">Mot de passe applicatif</span>
+            <span class="pref-row__desc">Mot de passe du compte <span class="mono">{draft.mysqlUser}</span>.</span>
+          </div>
+          <div class="pref-row__control">
+            <span class="cred-value">
+              {showDbPasswords && revealedPasswords
                 ? revealedPasswords.mysqlPassword
                 : "••••••••••••••••••••"}
-            />
-          {:else}
+            </span>
+            <button
+              type="button"
+              class="btn btn-secondary btn--sm"
+              disabled={revealingPasswords}
+              onclick={() => copyFieldValue("mysql")}
+            >
+              <Icon name={copiedField === "mysql" ? "check" : "copy"} size={14} />
+              <span>{copiedField === "mysql" ? "Copié" : "Copier"}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="pref-row">
+          <div class="pref-row__info">
+            <span class="pref-row__title">Mot de passe administrateur (root)</span>
+            <span class="pref-row__desc">Accès complet pour les dumps SQL et la maintenance.</span>
+          </div>
+          <div class="pref-row__control">
+            <span class="cred-value">
+              {showDbPasswords && revealedPasswords
+                ? revealedPasswords.mysqlRootPassword
+                : "••••••••••••••••••••"}
+            </span>
+            <button
+              type="button"
+              class="btn btn-secondary btn--sm"
+              disabled={revealingPasswords}
+              onclick={() => copyFieldValue("root")}
+            >
+              <Icon name={copiedField === "root" ? "check" : "copy"} size={14} />
+              <span>{copiedField === "root" ? "Copié" : "Copier"}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="inline-note">
+        <Icon name="lock" size={14} />
+        <span>
+          Champs verrouillés en lecture seule tant que la base existe afin d’éviter toute erreur de
+          connexion.
+        </span>
+      </div>
+    {:else}
+      <div class="grid-2">
+        <div class="field">
+          <label for="db-name">Nom de la base de données</label>
+          <input id="db-name" class="input mono" bind:value={draft.mysqlDatabase} />
+        </div>
+
+        <div class="field">
+          <label for="db-user">Utilisateur de la base</label>
+          <input id="db-user" class="input mono" bind:value={draft.mysqlUser} />
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field" style="margin-bottom: 0;">
+          <label for="db-pass">Mot de passe applicatif</label>
+          <div class="input-row">
             <input
               id="db-pass"
               type={showDbPasswords ? "text" : "password"}
@@ -770,33 +1559,22 @@
               value={displayUnlockedPassword("mysql")}
               oninput={(e) => handleUnlockedPasswordInput("mysql", e.currentTarget.value)}
             />
-          {/if}
-          <button
-            type="button"
-            class="btn btn-secondary"
-            disabled={revealingPasswords}
-            onclick={() => copyPasswordField("mysql")}
-          >
-            {copiedField === "mysql" ? "Copié ✓" : "Copier"}
-          </button>
+            <button
+              type="button"
+              class="icon-btn icon-btn--sm"
+              disabled={revealingPasswords}
+              aria-label="Copier le mot de passe applicatif"
+              title={copiedField === "mysql" ? "Copié" : "Copier"}
+              onclick={() => copyFieldValue("mysql")}
+            >
+              <Icon name={copiedField === "mysql" ? "check" : "copy"} size={14} />
+            </button>
+          </div>
         </div>
-      </div>
 
-      <div class="field">
-        <label for="db-root-pass">Mot de passe administrateur</label>
-        <div class="input-row">
-          {#if dbLocked}
-            <input
-              id="db-root-pass"
-              type={showDbPasswords ? "text" : "password"}
-              class="input mono"
-              autocomplete="off"
-              disabled
-              value={showDbPasswords && revealedPasswords
-                ? revealedPasswords.mysqlRootPassword
-                : "••••••••••••••••••••"}
-            />
-          {:else}
+        <div class="field" style="margin-bottom: 0;">
+          <label for="db-root-pass">Mot de passe administrateur</label>
+          <div class="input-row">
             <input
               id="db-root-pass"
               type={showDbPasswords ? "text" : "password"}
@@ -808,67 +1586,60 @@
               value={displayUnlockedPassword("root")}
               oninput={(e) => handleUnlockedPasswordInput("root", e.currentTarget.value)}
             />
-          {/if}
-          <button
-            type="button"
-            class="btn btn-secondary"
-            disabled={revealingPasswords}
-            onclick={() => copyPasswordField("root")}
-          >
-            {copiedField === "root" ? "Copié ✓" : "Copier"}
-          </button>
+            <button
+              type="button"
+              class="icon-btn icon-btn--sm"
+              disabled={revealingPasswords}
+              aria-label="Copier le mot de passe administrateur"
+              title={copiedField === "root" ? "Copié" : "Copier"}
+              onclick={() => copyFieldValue("root")}
+            >
+              <Icon name={copiedField === "root" ? "check" : "copy"} size={14} />
+            </button>
+          </div>
         </div>
       </div>
-    </div>
-
-    <div class="actions-row" style="margin-bottom: 16px;">
-      <button
-        type="button"
-        class="btn btn-secondary"
-        disabled={revealingPasswords}
-        onclick={toggleShowDbPasswords}
-      >
-        {#if revealingPasswords}
-          Chargement…
-        {:else if showDbPasswords}
-          Masquer les mots de passe
-        {:else}
-          Afficher les mots de passe
-        {/if}
-      </button>
-
-      {#if dbLocked && !showRotationPanel}
-        <button
-          type="button"
-          class="btn btn-primary"
-          disabled={busy || !stackRunning}
-          onclick={openPasswordRotation}
-        >
-          Changer les mots de passe en sécurité
-        </button>
-      {/if}
-    </div>
-
-    {#if dbLocked && !stackRunning}
-      <p class="field__hint">
-        Démarrez Ianseo depuis le tableau de bord si vous souhaitez lancer un changement sécurisé
-        des mots de passe.
-      </p>
     {/if}
+  </section>
 
-    {#if showRotationPanel}
-      <section class="rotation-box">
-        <h2 style="font-size: 1.05rem; margin-bottom: 6px;">
-          Changement sécurisé des mots de passe MySQL
-        </h2>
-        <p class="field__hint" style="margin-bottom: 14px;">
-          L’application mettra automatiquement à jour MySQL, votre fichier <span class="mono"
-            >.env</span
-          > (avec copie de secours <span class="mono">.env.bak</span>) ainsi que la configuration PHP
-          d’Ianseo, sans perdre aucune compétition.
-        </p>
+  <!-- Carte 2 : Rotation sécurisée des mots de passe -->
+  {#if dbLocked}
+    <section class="card stack-gap">
+      <div class="card-head" style={!showRotationPanel ? "margin-bottom: 0;" : undefined}>
+        <div class="pref-row__info">
+          <div class="title-row">
+            <Icon name="key" size={17} />
+            <h2 style="font-size: 1.05rem;">Rotation sécurisée des mots de passe</h2>
+            <InfoTip
+              label="Aide : Rotation sécurisée"
+              text="Met automatiquement à jour MySQL, votre fichier .env (avec sauvegarde .env.bak) ainsi que la configuration PHP d’Ianseo, sans perdre aucune compétition."
+            />
+          </div>
+          <p class="pref-row__desc" style="margin-top: 3px;">
+            {#if !stackRunning}
+              Démarrez Ianseo depuis l’Accueil pour modifier les mots de passe MySQL en sécurité.
+            {:else}
+              Synchronise MySQL, <span class="mono">.env</span> et Ianseo sans interruption de vos
+              compétitions.
+            {/if}
+          </p>
+        </div>
 
-        <div class="grid-2">
+        {#if !showRotationPanel}
+          <button
+            type="button"
+            class="btn btn-primary btn--sm"
+            disabled={isBusy || !stackRunning}
+            onclick={openPasswordRotation}
+          >
+            <Icon name="key" size={14} />
+            <span>Changer les mots de passe</span>
+          </button>
+        {/if}
+      </div>
+
+      {#if showRotationPanel}
+        <div class="grid-2" style="margin-top: 10px;">
           <div class="field">
             <label for="rot-user-pwd">Nouveau mot de passe applicatif</label>
             <input
@@ -892,78 +1663,93 @@
           </div>
         </div>
 
-        <div class="actions-row">
-          <button
-            type="button"
-            class="btn btn-secondary"
-            onclick={() => (showNewPasswords = !showNewPasswords)}
-          >
-            {showNewPasswords ? "Masquer" : "Afficher"}
-          </button>
-          <button type="button" class="btn btn-secondary" onclick={regenerateRotationPasswords}>
-            Régénérer
-          </button>
-          <button
-            type="button"
-            class="btn btn-success"
-            disabled={busy || !newMysqlPassword || !newRootPassword}
-            onclick={handleRotatePasswords}
-          >
-            {busy ? "Mise à jour en cours…" : "Appliquer les nouveaux mots de passe"}
-          </button>
-          <button
-            type="button"
-            class="btn btn-secondary"
-            disabled={busy}
-            onclick={() => (showRotationPanel = false)}
-          >
-            Annuler
-          </button>
+        <div class="schedule-footer" style="margin-top: 6px;">
+          <div class="actions-row">
+            <button
+              type="button"
+              class="btn btn-secondary btn--sm"
+              onclick={() => (showNewPasswords = !showNewPasswords)}
+            >
+              <Icon name={showNewPasswords ? "eye-off" : "eye"} size={14} />
+              <span>{showNewPasswords ? "Masquer" : "Afficher"}</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary btn--sm"
+              onclick={regenerateRotationPasswords}
+            >
+              <Icon name="sparkles" size={14} />
+              <span>Régénérer</span>
+            </button>
+          </div>
+
+          <div class="actions-row">
+            <button
+              type="button"
+              class="btn btn-secondary btn--sm"
+              disabled={isBusy}
+              onclick={() => (showRotationPanel = false)}
+            >
+              Annuler
+            </button>
+            <button
+              type="button"
+              class="btn btn-success btn--sm"
+              disabled={isBusy || !newMysqlPassword || !newRootPassword}
+              onclick={handleRotatePasswords}
+            >
+              <Icon name="check" size={14} />
+              <span>{busy ? "Mise à jour…" : "Appliquer les nouveaux mots de passe"}</span>
+            </button>
+          </div>
         </div>
-      </section>
-    {/if}
+      {/if}
+    </section>
   {/if}
+{/if}
 
-  {#if !showRotationPanel}
-    <div class={["wizard-footer", "settings-footer", isDirty && "settings-footer--dirty"]}>
-      <div class="actions-row">
+<!-- Barre flottante contextuelle : n'apparaît que si des réglages ont été modifiés -->
+{#if isDirty && !showRotationPanel}
+  <div class="save-bar" role="region" aria-label="Enregistrement des réglages">
+    <span class="save-bar__status">
+      <span class="status-dot status-dot--busy"></span>
+      <span>Modifications en attente</span>
+    </span>
+
+    <div class="actions-row">
+      <button
+        type="button"
+        class="btn btn-secondary btn--sm"
+        disabled={isBusy}
+        onclick={revertDraft}
+      >
+        Annuler
+      </button>
+      {#if stackRunning}
         <button
           type="button"
-          class="btn btn-secondary"
-          disabled={!isDirty || busy}
-          onclick={revertDraft}
-        >
-          Annuler les modifications
-        </button>
-        {#if isDirty}
-          <span class="field__hint" style="font-weight: 600; color: var(--warning-ink);">
-            Modifications non enregistrées
-          </span>
-        {/if}
-      </div>
-
-      <div class="actions-row">
-        <button
-          type="button"
-          class="btn btn-secondary"
-          disabled={!isDirty || busy}
+          class="btn btn-secondary btn--sm"
+          disabled={isBusy}
           onclick={() => handleSave(false)}
         >
           Enregistrer uniquement
         </button>
-        <button
-          type="button"
-          class="btn btn-primary"
-          disabled={!isDirty || busy}
-          onclick={() => handleSave(true)}
-        >
+      {/if}
+      <button
+        type="button"
+        class="btn btn-primary btn--sm"
+        disabled={isBusy}
+        onclick={() => handleSave(true)}
+      >
+        <Icon name="check" size={14} />
+        <span>
           {busy
-            ? "Application en cours…"
+            ? "Application…"
             : stackRunning
               ? "Enregistrer et appliquer"
               : "Enregistrer"}
-        </button>
-      </div>
+        </span>
+      </button>
     </div>
-  {/if}
-</div>
+  </div>
+{/if}

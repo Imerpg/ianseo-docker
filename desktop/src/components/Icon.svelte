@@ -37,7 +37,18 @@
     | "arrow-left"
     | "check-circle"
     | "info"
-    | "search";
+    | "search"
+    | "database"
+    | "server"
+    | "shield"
+    | "key"
+    | "puzzle"
+    | "eye"
+    | "eye-off"
+    | "pause"
+    | "globe"
+    | "file-text"
+    | "sparkles";
 
   interface Props {
     name: IconName;
@@ -198,5 +209,47 @@
   {:else if name === "search"}
     <circle cx="11" cy="11" r="7" />
     <line x1="20" y1="20" x2="16.2" y2="16.2" />
+  {:else if name === "database"}
+    <ellipse cx="12" cy="5" rx="8" ry="3" />
+    <path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5" />
+    <path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" />
+  {:else if name === "server"}
+    <rect x="3" y="4" width="18" height="6" rx="1.5" />
+    <rect x="3" y="14" width="18" height="6" rx="1.5" />
+    <line x1="7" y1="7" x2="7.01" y2="7" />
+    <line x1="7" y1="17" x2="7.01" y2="17" />
+  {:else if name === "shield"}
+    <path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.7 7.5 9.5 4.3-.8 7.5-4.9 7.5-9.5V6L12 3Z" />
+  {:else if name === "key"}
+    <circle cx="8" cy="15" r="4" />
+    <path d="m10.85 12.15 8.65-8.65" />
+    <path d="m16.5 6.5 2.5 2.5" />
+    <path d="m19 4 2 2" />
+  {:else if name === "puzzle"}
+    <path d="M19.4 12.4a2.2 2.2 0 1 1 0-4.4H20V6a2 2 0 0 0-2-2h-2v-.6a2.2 2.2 0 1 0-4.4 0V4H7a2 2 0 0 0-2 2v3h.6a2.2 2.2 0 1 1 0 4.4H5V18a2 2 0 0 0 2 2h3v-.6a2.2 2.2 0 1 1 4.4 0V20H18a2 2 0 0 0 2-2v-5.6h-.6Z" />
+  {:else if name === "eye"}
+    <path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z" />
+    <circle cx="12" cy="12" r="3" />
+  {:else if name === "eye-off"}
+    <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+    <path d="M10.73 5.08A10.4 10.4 0 0 1 12 5c6.2 0 10 7 10 7a17.7 17.7 0 0 1-2.54 3.45" />
+    <path d="M6.61 6.61A17.2 17.2 0 0 0 2 12s3.8 7 10 7c1.66 0 3.18-.44 4.5-1.15" />
+    <line x1="2" y1="2" x2="22" y2="22" />
+  {:else if name === "pause"}
+    <rect x="6" y="4" width="4" height="16" rx="1" />
+    <rect x="14" y="4" width="4" height="16" rx="1" />
+  {:else if name === "globe"}
+    <circle cx="12" cy="12" r="9" />
+    <path d="M3 12h18" />
+    <path d="M12 3a13.5 13.5 0 0 1 0 18" />
+    <path d="M12 3a13.5 13.5 0 0 0 0 18" />
+  {:else if name === "file-text"}
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+    <polyline points="14 2 14 8 20 8" />
+    <line x1="8" y1="13" x2="16" y2="13" />
+    <line x1="8" y1="17" x2="13" y2="17" />
+  {:else if name === "sparkles"}
+    <path d="m12 3 1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3Z" />
+    <path d="m19 15 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z" />
   {/if}
 </svg>
