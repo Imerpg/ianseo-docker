@@ -90,20 +90,26 @@
     opacity: 1;
   }
 
-  /* Mode sombre optionnel (persistant dans localStorage) */
-  html[data-ianseo-theme="dark"] {
+  /* Mode sombre optionnel (persistant dans localStorage).
+     Le filtre est appliqué aux enfants directs de <body> (hors bouton flottant)
+     afin de ne pas créer de containing block sur <html> qui casserait position: fixed. */
+  html[data-ianseo-theme="dark"],
+  html[data-ianseo-theme="dark"] body {
     color-scheme: dark;
     background-color: #11161b;
+    min-height: 100vh;
+  }
+
+  html[data-ianseo-theme="dark"] body > :not(#ianseo-overlay-toggle) {
     filter: invert(0.9) hue-rotate(180deg);
   }
 
-  /* Ne pas inverser les photos d'archers, blasons, logos, vidéos et le bouton lui-même */
-  html[data-ianseo-theme="dark"] img,
-  html[data-ianseo-theme="dark"] svg,
-  html[data-ianseo-theme="dark"] canvas,
-  html[data-ianseo-theme="dark"] video,
-  html[data-ianseo-theme="dark"] iframe,
-  html[data-ianseo-theme="dark"] #ianseo-overlay-toggle {
+  /* Ne pas inverser les photos d'archers, blasons, logos, vidéos */
+  html[data-ianseo-theme="dark"] body > :not(#ianseo-overlay-toggle) img,
+  html[data-ianseo-theme="dark"] body > :not(#ianseo-overlay-toggle) svg,
+  html[data-ianseo-theme="dark"] body > :not(#ianseo-overlay-toggle) canvas,
+  html[data-ianseo-theme="dark"] body > :not(#ianseo-overlay-toggle) video,
+  html[data-ianseo-theme="dark"] body > :not(#ianseo-overlay-toggle) iframe {
     filter: invert(1) hue-rotate(180deg);
   }
 }
