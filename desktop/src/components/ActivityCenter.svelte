@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { focusTrap } from "../lib/focusTrap";
+  import ConsoleOutput from "./ConsoleOutput.svelte";
   import Icon from "./Icon.svelte";
   import {
     clearToastHistory,
@@ -30,9 +31,21 @@
   let searchQuery = $state("");
   let toneFilter = $state<ToneFilter>("all");
   let nowTick = $state(Date.now());
+  let copiedConsole = $state(false);
 
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let trayEl = $state<HTMLDivElement | null>(null);
+
+  async function copyConsoleLines(linesToCopy: string[]) {
+    if (linesToCopy.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(linesToCopy.join("\n"));
+      copiedConsole = true;
+      setTimeout(() => (copiedConsole = false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  }
 
   const isRunning = $derived(activeOperation !== null);
   const history = $derived(getToastHistory());
@@ -337,7 +350,27 @@
             </div>
 
             {#if detailLines.length > 0}
-              <pre class="op-toast__console" style="max-height: 220px;">{detailLines.slice(-60).join("\n")}</pre>
+              <div class="activity-detail__console-block">
+                <div class="activity-detail__console-head">
+                  <span class="activity-section-label" style="padding: 0;">
+                    Sortie console · <span class="tabular">{detailLines.length}</span>
+                  </span>
+                  <button
+                    type="button"
+                    class="activity-detail__copy"
+                    onclick={() => copyConsoleLines(detailLines)}
+                  >
+                    <Icon name={copiedConsole ? "check" : "copy"} size={12} />
+                    <span>{copiedConsole ? "Copié" : "Copier"}</span>
+                  </button>
+                </div>
+                <ConsoleOutput
+                  lines={detailLines.slice(-80)}
+                  maxHeight="220px"
+                  follow={true}
+                  compact={true}
+                />
+              </div>
             {/if}
           </div>
         {:else if focusedEntry}
@@ -362,8 +395,24 @@
 
             {#if focusedEntry.details && focusedEntry.details.length > 0}
               <div class="activity-detail__console-block">
-                <div class="activity-section-label" style="padding: 0 0 4px;">Sortie console</div>
-                <pre class="op-toast__console" style="max-height: 210px;">{focusedEntry.details.join("\n")}</pre>
+                <div class="activity-detail__console-head">
+                  <span class="activity-section-label" style="padding: 0;">
+                    Sortie console · <span class="tabular">{focusedEntry.details.length}</span>
+                  </span>
+                  <button
+                    type="button"
+                    class="activity-detail__copy"
+                    onclick={() => copyConsoleLines(focusedEntry.details ?? [])}
+                  >
+                    <Icon name={copiedConsole ? "check" : "copy"} size={12} />
+                    <span>{copiedConsole ? "Copié" : "Copier"}</span>
+                  </button>
+                </div>
+                <ConsoleOutput
+                  lines={focusedEntry.details}
+                  maxHeight="220px"
+                  compact={true}
+                />
               </div>
             {/if}
           </div>
@@ -517,7 +566,27 @@
               {/if}
             </div>
             {#if detailLines.length > 0}
-              <pre class="op-toast__console" style="max-height: 56vh;">{detailLines.join("\n")}</pre>
+              <div class="activity-detail__console-block">
+                <div class="activity-detail__console-head">
+                  <span class="activity-section-label" style="padding: 0;">
+                    Sortie console · <span class="tabular">{detailLines.length}</span>
+                  </span>
+                  <button
+                    type="button"
+                    class="activity-detail__copy"
+                    onclick={() => copyConsoleLines(detailLines)}
+                  >
+                    <Icon name={copiedConsole ? "check" : "copy"} size={12} />
+                    <span>{copiedConsole ? "Copié" : "Copier"}</span>
+                  </button>
+                </div>
+                <ConsoleOutput
+                  lines={detailLines}
+                  maxHeight="56vh"
+                  follow={true}
+                  compact={true}
+                />
+              </div>
             {/if}
           </div>
         </div>
@@ -544,8 +613,24 @@
 
             {#if focusedEntry.details && focusedEntry.details.length > 0}
               <div class="activity-detail__console-block">
-                <div class="activity-section-label" style="padding: 0 0 6px;">Sortie console</div>
-                <pre class="op-toast__console" style="max-height: 55vh;">{focusedEntry.details.join("\n")}</pre>
+                <div class="activity-detail__console-head">
+                  <span class="activity-section-label" style="padding: 0;">
+                    Sortie console · <span class="tabular">{focusedEntry.details.length}</span>
+                  </span>
+                  <button
+                    type="button"
+                    class="activity-detail__copy"
+                    onclick={() => copyConsoleLines(focusedEntry.details ?? [])}
+                  >
+                    <Icon name={copiedConsole ? "check" : "copy"} size={12} />
+                    <span>{copiedConsole ? "Copié" : "Copier"}</span>
+                  </button>
+                </div>
+                <ConsoleOutput
+                  lines={focusedEntry.details}
+                  maxHeight="55vh"
+                  compact={true}
+                />
               </div>
             {/if}
           </div>
