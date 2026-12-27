@@ -32,7 +32,12 @@
     | "alert"
     | "menu"
     | "alert-circle"
-    | "bell";
+    | "bell"
+    | "activity"
+    | "arrow-left"
+    | "check-circle"
+    | "info"
+    | "search";
 
   interface Props {
     name: IconName;
@@ -178,5 +183,20 @@
   {:else if name === "bell"}
     <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
     <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+  {:else if name === "activity"}
+    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+  {:else if name === "arrow-left"}
+    <line x1="19" y1="12" x2="5" y2="12" />
+    <polyline points="12 19 5 12 12 5" />
+  {:else if name === "check-circle"}
+    <circle cx="12" cy="12" r="9.5" />
+    <path d="m8.5 12.2 2.4 2.4 4.6-4.8" />
+  {:else if name === "info"}
+    <circle cx="12" cy="12" r="9.5" />
+    <line x1="12" y1="16" x2="12" y2="12" />
+    <circle cx="12" cy="8.5" r="1" fill="currentColor" stroke="none" />
+  {:else if name === "search"}
+    <circle cx="11" cy="11" r="7" />
+    <line x1="20" y1="20" x2="16.2" y2="16.2" />
   {/if}
 </svg>

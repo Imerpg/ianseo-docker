@@ -55,11 +55,29 @@
     needsSave: boolean;
   }
 
-  const INTERVAL_PRESETS: { label: string; seconds: number }[] = [
-    { label: "2 min", seconds: 120 },
+  const INTERVAL_STEPS: { label: string; seconds: number | null }[] = [
+    { label: "1 min", seconds: 60 },
+    { label: "3 min", seconds: 180 },
     { label: "5 min", seconds: 300 },
     { label: "15 min", seconds: 900 },
+    { label: "30 min", seconds: 1800 },
+    { label: "Personnalisé", seconds: null },
   ];
+
+  const KEEP_STEPS: { label: string; value: number | null }[] = [
+    { label: "1", value: 1 },
+    { label: "2", value: 2 },
+    { label: "3", value: 3 },
+    { label: "Personnalisé", value: null },
+  ];
+
+  function isIntervalPreset(sec: number): boolean {
+    return INTERVAL_STEPS.some((s) => s.seconds !== null && s.seconds === sec);
+  }
+
+  function isKeepPreset(val: number): boolean {
+    return KEEP_STEPS.some((s) => s.value !== null && s.value === val);
+  }
 
   let overview = $state<BackupOverview | null>(null);
   let loading = $state(true);
@@ -84,6 +102,12 @@
   let backupEnabled = $state(untrack(() => snapshot.settings.ianseoBackupEnabled));
   let backupIntervalSec = $state(untrack(() => snapshot.settings.ianseoBackupInterval));
   let backupKeep = $state(untrack(() => snapshot.settings.ianseoBackupKeep));
+  let intervalCustomMode = $state(
+    untrack(() => !isIntervalPreset(snapshot.settings.ianseoBackupInterval)),
+  );
+  let keepCustomMode = $state(
+    untrack(() => !isKeepPreset(snapshot.settings.ianseoBackupKeep)),
+  );
   let intervalUnit = $state<IntervalUnit>(
     untrack(() =>
       snapshot.settings.ianseoBackupInterval > 0 &&
@@ -122,6 +146,8 @@
         backupEnabled = snapshot.settings.ianseoBackupEnabled;
         backupIntervalSec = snapshot.settings.ianseoBackupInterval;
         backupKeep = snapshot.settings.ianseoBackupKeep;
+        intervalCustomMode = !isIntervalPreset(snapshot.settings.ianseoBackupInterval);
+        keepCustomMode = !isKeepPreset(snapshot.settings.ianseoBackupKeep);
         intervalUnit =
           snapshot.settings.ianseoBackupInterval > 0 &&
           snapshot.settings.ianseoBackupInterval % 60 !== 0
@@ -428,13 +454,54 @@
       : Math.max(0, Math.round(backupIntervalSec)),
   );
 
-  function setIntervalPreset(seconds: number) {
-    backupIntervalSec = seconds;
-    if (seconds === 0 || seconds % 60 === 0) {
-      intervalUnit = "min";
-    } else {
-      intervalUnit = "sec";
+  const intervalStepIndex = $derived.by(() => {
+    if (intervalCustomMode) return INTERVAL_STEPS.length - 1;
+    const idx = INTERVAL_STEPS.findIndex(
+      (s) => s.seconds !== null && s.seconds === backupIntervalSec,
+    );
+    return idx >= 0 ? idx : INTERVAL_STEPS.length - 1;
+  });
+
+  const intervalSliderPct = $derived(
+    (intervalStepIndex / (INTERVAL_STEPS.length - 1)) * 100,
+  );
+
+  const keepStepIndex = $derived.by(() => {
+    if (keepCustomMode) return KEEP_STEPS.length - 1;
+    const idx = KEEP_STEPS.findIndex((s) => s.value !== null && s.value === backupKeep);
+    return idx >= 0 ? idx : KEEP_STEPS.length - 1;
+  });
+
+  const keepSliderPct = $derived((keepStepIndex / (KEEP_STEPS.length - 1)) * 100);
+
+  function formatKeepLabel(count: number): string {
+    const n = Math.max(0, Math.round(count || 0));
+    if (n === 0) return "Historique désactivé";
+    if (n === 1) return "1 version";
+    return `${n} versions`;
+  }
+
+  function selectIntervalStep(index: number) {
+    const clamped = Math.max(0, Math.min(INTERVAL_STEPS.length - 1, Math.round(index)));
+    const step = INTERVAL_STEPS[clamped];
+    if (step.seconds === null) {
+      intervalCustomMode = true;
+      return;
     }
+    intervalCustomMode = false;
+    backupIntervalSec = step.seconds;
+    intervalUnit = step.seconds === 0 || step.seconds % 60 === 0 ? "min" : "sec";
+  }
+
+  function selectKeepStep(index: number) {
+    const clamped = Math.max(0, Math.min(KEEP_STEPS.length - 1, Math.round(index)));
+    const step = KEEP_STEPS[clamped];
+    if (step.value === null) {
+      keepCustomMode = true;
+      return;
+    }
+    keepCustomMode = false;
+    backupKeep = step.value;
   }
 
   function handleCustomIntervalInput(event: Event) {
@@ -455,6 +522,8 @@
     backupEnabled = snapshot.settings.ianseoBackupEnabled;
     backupIntervalSec = snapshot.settings.ianseoBackupInterval;
     backupKeep = snapshot.settings.ianseoBackupKeep;
+    intervalCustomMode = !isIntervalPreset(snapshot.settings.ianseoBackupInterval);
+    keepCustomMode = !isKeepPreset(snapshot.settings.ianseoBackupKeep);
     intervalUnit =
       snapshot.settings.ianseoBackupInterval > 0 &&
       snapshot.settings.ianseoBackupInterval % 60 !== 0
@@ -692,73 +761,178 @@
     </label>
   </div>
 
-  <div class="schedule-grid">
-    <div class="field">
-      <span class="field__label" style="font-weight: 600; font-size: 0.86rem;">
-        Intervalle entre deux sauvegardes
-      </span>
+  <div class={["schedule-sliders", !backupEnabled && "schedule-sliders--disabled"]}>
+    <!-- Slider géant 1 : Intervalle entre deux sauvegardes -->
+    <div class="giant-slider-block">
+      <div class="giant-slider__head">
+        <label for="backup-interval-slider" class="giant-slider__label">
+          Intervalle entre deux sauvegardes
+        </label>
+        <span class="giant-slider__value tabular">
+          {formatDurationLabel(backupEnabled, Math.max(0, Math.round(backupIntervalSec || 0)))}
+        </span>
+      </div>
 
-      <div class="schedule-presets" role="group" aria-label="Intervalles prédéfinis">
-        {#each INTERVAL_PRESETS as preset}
+      <div class="giant-slider__track-wrap">
+        <div class="giant-slider__ticks" aria-hidden="true">
+          {#each INTERVAL_STEPS as _, idx}
+            <span
+              class={[
+                "giant-slider__tick",
+                idx <= intervalStepIndex && "giant-slider__tick--filled",
+                idx === intervalStepIndex && "giant-slider__tick--active",
+              ]}
+              style={`left: ${(idx / (INTERVAL_STEPS.length - 1)) * 100}%;`}
+            ></span>
+          {/each}
+        </div>
+        <input
+          id="backup-interval-slider"
+          type="range"
+          min="0"
+          max={INTERVAL_STEPS.length - 1}
+          step="1"
+          class="giant-slider__range"
+          style={`--slider-pct: ${intervalSliderPct}%;`}
+          disabled={!backupEnabled || isBusy}
+          value={intervalStepIndex}
+          oninput={(e) => selectIntervalStep(Number((e.currentTarget as HTMLInputElement).value))}
+        />
+      </div>
+
+      <div class="giant-slider__stops" role="group" aria-label="Paliers d’intervalle">
+        {#each INTERVAL_STEPS as step, idx}
           <button
             type="button"
             class={[
-              "preset-pill",
-              backupIntervalSec === preset.seconds && "preset-pill--active",
+              "giant-slider__stop",
+              idx === 0 && "giant-slider__stop--first",
+              idx === INTERVAL_STEPS.length - 1 && "giant-slider__stop--last",
+              idx === intervalStepIndex && "giant-slider__stop--active",
             ]}
+            style={`left: ${(idx / (INTERVAL_STEPS.length - 1)) * 100}%;`}
             disabled={!backupEnabled || isBusy}
-            onclick={() => setIntervalPreset(preset.seconds)}
+            onclick={() => selectIntervalStep(idx)}
           >
-            {preset.label}
+            {step.label}
           </button>
         {/each}
       </div>
 
-      <div class="schedule-custom-row">
-        <label for="backup-custom-interval" class="field__hint">Personnalisé :</label>
-        <input
-          id="backup-custom-interval"
-          type="number"
-          min="0"
-          step={intervalUnit === "min" ? 1 : 30}
-          class="input tabular"
-          disabled={!backupEnabled || isBusy}
-          value={customIntervalDisplay}
-          oninput={handleCustomIntervalInput}
-        />
-        <select
-          aria-label="Unité de temps"
-          class="input"
-          disabled={!backupEnabled || isBusy}
-          value={intervalUnit}
-          onchange={handleUnitChange}
-        >
-          <option value="min">minutes</option>
-          <option value="sec">secondes</option>
-        </select>
-      </div>
-      <span class="field__hint">
-        0 = sauvegarde uniquement à l’arrêt du serveur et avant chaque mise à jour.
-      </span>
+      {#if intervalStepIndex === INTERVAL_STEPS.length - 1}
+        <div class="giant-slider__custom">
+          <div class="schedule-custom-row" style="margin-top: 0;">
+            <label for="backup-custom-interval" class="field__hint" style="font-weight: 600;">
+              Durée personnalisée :
+            </label>
+            <input
+              id="backup-custom-interval"
+              type="number"
+              min="0"
+              step={intervalUnit === "min" ? 1 : 30}
+              class="input tabular"
+              disabled={!backupEnabled || isBusy}
+              value={customIntervalDisplay}
+              oninput={handleCustomIntervalInput}
+            />
+            <select
+              aria-label="Unité de temps"
+              class="input"
+              disabled={!backupEnabled || isBusy}
+              value={intervalUnit}
+              onchange={handleUnitChange}
+            >
+              <option value="min">minutes</option>
+              <option value="sec">secondes</option>
+            </select>
+          </div>
+          <span class="field__hint">
+            0 = sauvegarde uniquement à l’arrêt du serveur et avant chaque mise à jour.
+          </span>
+        </div>
+      {/if}
     </div>
 
-    <div class="field">
-      <label for="backup-keep-panel" style="font-weight: 600; font-size: 0.86rem;">
-        Versions conservées par compétition
-      </label>
-      <input
-        id="backup-keep-panel"
-        type="number"
-        min="0"
-        max="200"
-        class="input tabular"
-        style="max-width: 120px;"
-        disabled={!backupEnabled || isBusy}
-        bind:value={backupKeep}
-      />
-      <span class="field__hint">
-        Nombre d’anciennes copies conservées dans l’historique (défaut : 10, 0 = désactivé).
-      </span>
+    <!-- Slider géant 2 : Versions conservées par compétition -->
+    <div class="giant-slider-block">
+      <div class="giant-slider__head">
+        <label for="backup-keep-slider" class="giant-slider__label">
+          Versions conservées par compétition
+        </label>
+        <span class="giant-slider__value tabular">
+          {formatKeepLabel(backupKeep)}
+        </span>
+      </div>
+
+      <div class="giant-slider__track-wrap">
+        <div class="giant-slider__ticks" aria-hidden="true">
+          {#each KEEP_STEPS as _, idx}
+            <span
+              class={[
+                "giant-slider__tick",
+                idx <= keepStepIndex && "giant-slider__tick--filled",
+                idx === keepStepIndex && "giant-slider__tick--active",
+              ]}
+              style={`left: ${(idx / (KEEP_STEPS.length - 1)) * 100}%;`}
+            ></span>
+          {/each}
+        </div>
+        <input
+          id="backup-keep-slider"
+          type="range"
+          min="0"
+          max={KEEP_STEPS.length - 1}
+          step="1"
+          class="giant-slider__range"
+          style={`--slider-pct: ${keepSliderPct}%;`}
+          disabled={!backupEnabled || isBusy}
+          value={keepStepIndex}
+          oninput={(e) => selectKeepStep(Number((e.currentTarget as HTMLInputElement).value))}
+        />
+      </div>
+
+      <div class="giant-slider__stops" role="group" aria-label="Paliers de versions conservées">
+        {#each KEEP_STEPS as step, idx}
+          <button
+            type="button"
+            class={[
+              "giant-slider__stop",
+              idx === 0 && "giant-slider__stop--first",
+              idx === KEEP_STEPS.length - 1 && "giant-slider__stop--last",
+              idx === keepStepIndex && "giant-slider__stop--active",
+            ]}
+            style={`left: ${(idx / (KEEP_STEPS.length - 1)) * 100}%;`}
+            disabled={!backupEnabled || isBusy}
+            onclick={() => selectKeepStep(idx)}
+          >
+            {step.label}
+          </button>
+        {/each}
+      </div>
+
+      {#if keepStepIndex === KEEP_STEPS.length - 1}
+        <div class="giant-slider__custom">
+          <div class="schedule-custom-row" style="margin-top: 0;">
+            <label for="backup-keep-panel" class="field__hint" style="font-weight: 600;">
+              Nombre personnalisé :
+            </label>
+            <input
+              id="backup-keep-panel"
+              type="number"
+              min="0"
+              max="200"
+              class="input tabular"
+              style="width: 110px;"
+              disabled={!backupEnabled || isBusy}
+              bind:value={backupKeep}
+            />
+            <span class="field__hint">versions</span>
+          </div>
+          <span class="field__hint">
+            Nombre d’anciennes copies conservées dans l’historique (0 = désactivé, max : 200).
+          </span>
+        </div>
+      {/if}
     </div>
   </div>
 
