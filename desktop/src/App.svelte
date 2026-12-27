@@ -48,19 +48,19 @@
     { id: "update", label: "Mise à jour", icon: "update" },
   ];
 
-  const settingsSubNav: { id: SettingsSection; label: string }[] = [
-    { id: "network", label: "Accès réseau" },
-    { id: "backups", label: "Sauvegarde auto" },
-    { id: "modules", label: "Modules tiers" },
-    { id: "database", label: "Base de données" },
+  const settingsSubNav: { id: SettingsSection; label: string; icon: IconName }[] = [
+    { id: "network", label: "Accès réseau", icon: "wifi" },
+    { id: "backups", label: "Sauvegarde auto", icon: "clock" },
+    { id: "modules", label: "Modules tiers", icon: "puzzle" },
+    { id: "database", label: "Base de données", icon: "database" },
   ];
 
-  const advancedSubNav: { id: AdvancedSection; label: string; danger?: boolean }[] = [
-    { id: "server", label: "Version & serveur" },
-    { id: "sql", label: "Base SQL" },
-    { id: "logs", label: "Journaux" },
-    { id: "system", label: "Paramètres système" },
-    { id: "reset", label: "Réinitialisation", danger: true },
+  const advancedSubNav: { id: AdvancedSection; label: string; icon: IconName; danger?: boolean }[] = [
+    { id: "server", label: "Version & serveur", icon: "server" },
+    { id: "sql", label: "Base SQL", icon: "file-text" },
+    { id: "logs", label: "Journaux", icon: "terminal" },
+    { id: "system", label: "Paramètres système", icon: "sliders" },
+    { id: "reset", label: "Réinitialisation", icon: "trash", danger: true },
   ];
 
   let snapshot = $state<DashboardSnapshot | null>(null);
@@ -523,6 +523,7 @@
                   ]}
                   onclick={() => openSettingsSection(sub.id)}
                 >
+                  <Icon name={sub.icon} size={14} />
                   <span>{sub.label}</span>
                 </button>
               {/each}
@@ -558,6 +559,7 @@
                   ]}
                   onclick={() => openAdvancedSection(sub.id)}
                 >
+                  <Icon name={sub.icon} size={14} />
                   <span>{sub.label}</span>
                 </button>
               {/each}

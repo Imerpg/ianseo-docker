@@ -17,6 +17,8 @@
     type LogLevel,
   } from "../lib/types";
   import ErrorCard from "./ErrorCard.svelte";
+  import Icon from "./Icon.svelte";
+  import InfoTip from "./InfoTip.svelte";
   import { pushToast } from "../lib/toasts.svelte";
   import { levelLabel, serviceLabel } from "../lib/format";
 
@@ -69,6 +71,9 @@
 
   const errorCount = $derived(entries.filter((e) => e.level === "error").length);
   const warnCount = $derived(entries.filter((e) => e.level === "warn").length);
+  const hasActiveFilter = $derived(
+    serviceFilter !== "all" || levelFilter !== "all" || searchQuery.trim().length > 0,
+  );
 
   async function scrollToBottom() {
     if (paused || !viewportEl) return;
@@ -184,16 +189,29 @@
   }
 </script>
 
-<div class={embedded ? "" : "card"}>
-  <div
-    style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;"
-  >
-    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-      {#if !embedded}
-        <h1 style="font-size: 1.35rem;">Journaux en direct</h1>
-      {/if}
+<!-- En-tête harmonisé (style Sauvegardes / Mise à jour) -->
+<section class="card">
+  <div class="page-head">
+    <div class="title-row">
+      <h1 style="font-size: 1.35rem;">{embedded ? "Journaux" : "Journaux en direct"}</h1>
+      <InfoTip
+        label="Aide : Journaux"
+        text="Flux en direct du serveur Ianseo et de la base de données MySQL. Les mots de passe sont automatiquement masqués dans l’affichage et dans le rapport exporté."
+      />
+    </div>
+
+    <div class="page-head__meta">
       <span class="status-dot-item status-dot-item--muted">
-        <span class={["status-dot", streaming && !paused ? "status-dot--healthy" : "status-dot--stopped"]}></span>
+        <span
+          class={[
+            "status-dot",
+            streaming && !paused
+              ? "status-dot--healthy status-dot--pulse"
+              : paused
+                ? "status-dot--busy"
+                : "status-dot--stopped",
+          ]}
+        ></span>
         <span>
           {#if !streaming}
             Déconnecté
@@ -204,27 +222,28 @@
           {/if}
         </span>
       </span>
-    </div>
 
-    <div class="actions-row">
       <button
         type="button"
         class="btn btn-primary btn--sm"
         disabled={exporting}
         onclick={handleExportReport}
       >
-        {exporting ? "Export…" : "Exporter un rapport (.txt)"}
+        <Icon name="download" size={14} />
+        <span>{exporting ? "Export…" : "Exporter un rapport (.txt)"}</span>
       </button>
     </div>
   </div>
+</section>
 
-  {#if error}
-    <div style="margin-bottom: 14px;">
-      <ErrorCard {error} onRetry={connectStream} />
-    </div>
-  {/if}
+{#if error}
+  <div class="stack-gap">
+    <ErrorCard {error} onRetry={connectStream} />
+  </div>
+{/if}
 
-  <!-- Filters bar -->
+<!-- Carte console + filtres -->
+<section class="card stack-gap">
   <div class="logs-toolbar">
     <div class="filter-group" role="group" aria-label="Filtrer par composant">
       <button
@@ -241,7 +260,7 @@
         class={["filter-pill", serviceFilter === "web" && "filter-pill--active"]}
         onclick={() => (serviceFilter = "web")}
       >
-        Serveur Ianseo
+        Serveur
       </button>
       <button
         type="button"
@@ -249,7 +268,7 @@
         class={["filter-pill", serviceFilter === "db" && "filter-pill--active"]}
         onclick={() => (serviceFilter = "db")}
       >
-        Base de données
+        Base SQL
       </button>
     </div>
 
@@ -268,7 +287,7 @@
         class={["filter-pill", levelFilter === "warn" && "filter-pill--active"]}
         onclick={() => (levelFilter = "warn")}
       >
-        Alertes et erreurs ({warnCount + errorCount})
+        Alertes ({warnCount + errorCount})
       </button>
       <button
         type="button"
@@ -280,100 +299,120 @@
       </button>
     </div>
 
-    <input
-      type="search"
-      class="input"
-      style="flex: 1; min-width: 200px; padding: 7px 12px;"
-      aria-label="Rechercher dans les journaux"
-      placeholder="Rechercher un mot-clé…"
-      bind:value={searchQuery}
-    />
-  </div>
-
-  <!-- Secondary controls -->
-  <div
-    style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;"
-  >
-    <span class="field__hint">
-      {filteredEntries.length} ligne(s) affichée(s)
-      {#if filteredEntries.length > MAX_RENDERED_LINES}
-        (les {MAX_RENDERED_LINES} plus récentes sont affichées — tout est inclus dans l’export)
+    <div class="activity-search" style="flex: 1; min-width: 190px;">
+      <Icon name="search" size={14} />
+      <input
+        type="search"
+        class="activity-search__input"
+        aria-label="Rechercher dans les journaux"
+        placeholder="Rechercher un mot-clé…"
+        bind:value={searchQuery}
+      />
+      {#if searchQuery}
+        <button
+          type="button"
+          class="sonner-toast__close"
+          style="width: 22px; height: 22px;"
+          aria-label="Effacer la recherche"
+          onclick={() => (searchQuery = "")}
+        >
+          <Icon name="x" size={12} />
+        </button>
       {/if}
-    </span>
-
-    <div class="actions-row">
-      <button
-        type="button"
-        class="btn btn-secondary"
-        style="padding: 6px 12px; font-size: 0.85rem;"
-        onclick={() => {
-          paused = !paused;
-          if (!paused) scrollToBottom();
-        }}
-      >
-        {paused ? "Reprendre le défilement" : "Mettre en pause"}
-      </button>
-      <button
-        type="button"
-        class="btn btn-secondary"
-        style="padding: 6px 12px; font-size: 0.85rem;"
-        onclick={connectStream}
-      >
-        Reconnecter
-      </button>
-      <button
-        type="button"
-        class="btn btn-secondary"
-        style="padding: 6px 12px; font-size: 0.85rem;"
-        disabled={filteredEntries.length === 0}
-        onclick={handleCopy}
-      >
-        {copied ? "Copié ✓" : "Copier"}
-      </button>
-      <button
-        type="button"
-        class="btn btn-secondary"
-        style="padding: 6px 12px; font-size: 0.85rem;"
-        disabled={entries.length === 0}
-        onclick={handleClear}
-      >
-        Vider
-      </button>
     </div>
   </div>
 
-  <!-- Log console viewport -->
-  <div class="log-viewport" bind:this={viewportEl}>
-    {#if visibleEntries.length === 0}
-      <div class="log-empty">
-        {#if entries.length === 0}
-          {snapshot.lifecycle === "stopped"
-            ? "Serveur arrêté — démarrez Ianseo depuis l’Accueil pour voir le flux en direct."
-            : "En attente de journaux…"}
-        {:else}
-          Aucune ligne ne correspond à vos filtres actuels.
+  <!-- Cadre console unifié -->
+  <div class="console-frame">
+    <div class="console-bar">
+      <div class="console-bar__meta">
+        <Icon name="terminal" size={14} />
+        <span class="tabular">
+          {#if hasActiveFilter}
+            {filteredEntries.length} / {entries.length} lignes
+          {:else}
+            {entries.length} {entries.length > 1 ? "lignes" : "ligne"}
+          {/if}
+        </span>
+        {#if filteredEntries.length > MAX_RENDERED_LINES}
+          <span style="color: #94a3b8; font-size: 0.74rem;">
+            ({MAX_RENDERED_LINES} plus récentes affichées)
+          </span>
         {/if}
       </div>
-    {:else}
-      {#each visibleEntries as entry (entry.id)}
-        <div class={["log-row", `log-row--${entry.level}`]}>
-          <span class="log-ts">
-            {entry.timestamp ? entry.timestamp.slice(11, 19) : "--:--:--"}
-          </span>
-          <span class={["log-svc", `log-svc--${entry.service}`]}>
-            {serviceLabel(entry.service)}
-          </span>
-          <span class={["log-lvl", `log-lvl--${entry.level}`]}>
-            {levelLabel(entry.level)}
-          </span>
-          <span class="log-msg">
-            {#if entry.context}
-              <strong class="log-ctx">{entry.context}:</strong>
-            {/if}
-            {entry.message}
-          </span>
+
+      <div class="actions-row" style="gap: 6px;">
+        <button
+          type="button"
+          class={["console-bar__btn", paused && "console-bar__btn--active"]}
+          onclick={() => {
+            paused = !paused;
+            if (!paused) scrollToBottom();
+          }}
+        >
+          <Icon name={paused ? "play" : "pause"} size={13} />
+          <span>{paused ? "Reprendre" : "Pause"}</span>
+        </button>
+
+        <button type="button" class="console-bar__btn" onclick={connectStream}>
+          <Icon name="refresh" size={13} />
+          <span>Reconnecter</span>
+        </button>
+
+        <button
+          type="button"
+          class="console-bar__btn"
+          disabled={filteredEntries.length === 0}
+          onclick={handleCopy}
+        >
+          <Icon name={copied ? "check" : "copy"} size={13} />
+          <span>{copied ? "Copié" : "Copier"}</span>
+        </button>
+
+        <button
+          type="button"
+          class="console-bar__btn"
+          disabled={entries.length === 0}
+          onclick={handleClear}
+        >
+          <Icon name="trash" size={13} />
+          <span>Vider</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="log-viewport" bind:this={viewportEl}>
+      {#if visibleEntries.length === 0}
+        <div class="log-empty">
+          {#if entries.length === 0}
+            {snapshot.lifecycle === "stopped"
+              ? "Serveur arrêté — démarrez Ianseo depuis l’Accueil pour voir le flux en direct."
+              : "En attente de journaux…"}
+          {:else}
+            Aucune ligne ne correspond à vos filtres actuels.
+          {/if}
         </div>
-      {/each}
-    {/if}
+      {:else}
+        {#each visibleEntries as entry (entry.id)}
+          <div class={["log-row", `log-row--${entry.level}`]}>
+            <span class="log-ts">
+              {entry.timestamp ? entry.timestamp.slice(11, 19) : "--:--:--"}
+            </span>
+            <span class={["log-svc", `log-svc--${entry.service}`]}>
+              {serviceLabel(entry.service)}
+            </span>
+            <span class={["log-lvl", `log-lvl--${entry.level}`]}>
+              {levelLabel(entry.level)}
+            </span>
+            <span class="log-msg">
+              {#if entry.context}
+                <strong class="log-ctx">{entry.context}:</strong>
+              {/if}
+              {entry.message}
+            </span>
+          </div>
+        {/each}
+      {/if}
+    </div>
   </div>
-</div>
+</section>
