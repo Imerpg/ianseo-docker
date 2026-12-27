@@ -462,24 +462,11 @@
     return idx >= 0 ? idx : INTERVAL_STEPS.length - 1;
   });
 
-  const intervalSliderPct = $derived(
-    (intervalStepIndex / (INTERVAL_STEPS.length - 1)) * 100,
-  );
-
   const keepStepIndex = $derived.by(() => {
     if (keepCustomMode) return KEEP_STEPS.length - 1;
     const idx = KEEP_STEPS.findIndex((s) => s.value !== null && s.value === backupKeep);
     return idx >= 0 ? idx : KEEP_STEPS.length - 1;
   });
-
-  const keepSliderPct = $derived((keepStepIndex / (KEEP_STEPS.length - 1)) * 100);
-
-  function formatKeepLabel(count: number): string {
-    const n = Math.max(0, Math.round(count || 0));
-    if (n === 0) return "Historique désactivé";
-    if (n === 1) return "1 version";
-    return `${n} versions`;
-  }
 
   function selectIntervalStep(index: number) {
     const clamped = Math.max(0, Math.min(INTERVAL_STEPS.length - 1, Math.round(index)));
@@ -746,7 +733,7 @@
 
 <!-- Panneau de gestion du temps / fréquence des sauvegardes automatiques -->
 <section class="card stack-gap">
-  <div class="title-row">
+  <div class="title-row" style="margin-bottom: 12px;">
     <Icon name="clock" size={17} />
     <h2 style="font-size: 1.05rem;">Fréquence des sauvegardes automatiques</h2>
     <InfoTip
@@ -754,76 +741,71 @@
     />
   </div>
 
-  <div class="field" style="margin-top: 12px;">
-    <label class="checkbox-row">
-      <input type="checkbox" bind:checked={backupEnabled} disabled={isBusy} />
-      <span>Activer la sauvegarde automatique des compétitions (.ianseo)</span>
-    </label>
-  </div>
-
-  <div class={["schedule-sliders", !backupEnabled && "schedule-sliders--disabled"]}>
-    <!-- Slider géant 1 : Intervalle entre deux sauvegardes -->
-    <div class="giant-slider-block">
-      <div class="giant-slider__head">
-        <label for="backup-interval-slider" class="giant-slider__label">
-          Intervalle entre deux sauvegardes
-        </label>
-        <span class="giant-slider__value tabular">
-          {formatDurationLabel(backupEnabled, Math.max(0, Math.round(backupIntervalSec || 0)))}
-        </span>
-      </div>
-
-      <div class="giant-slider__track-wrap">
-        <div class="giant-slider__ticks" aria-hidden="true">
-          {#each INTERVAL_STEPS as _, idx}
-            <span
-              class={[
-                "giant-slider__tick",
-                idx <= intervalStepIndex && "giant-slider__tick--filled",
-                idx === intervalStepIndex && "giant-slider__tick--active",
-              ]}
-              style={`left: ${(idx / (INTERVAL_STEPS.length - 1)) * 100}%;`}
-            ></span>
-          {/each}
+  <div class="seg-list">
+    <!-- Ligne 1 : Activation -->
+    <div class="seg-row">
+      <div class="seg-row__main">
+        <div class="title-row">
+          <span class="seg-row__label">Sauvegarde automatique</span>
+          <InfoTip text="Enregistre automatiquement les compétitions (.ianseo) modifiées." />
         </div>
-        <input
-          id="backup-interval-slider"
-          type="range"
-          min="0"
-          max={INTERVAL_STEPS.length - 1}
-          step="1"
-          class="giant-slider__range"
-          style={`--slider-pct: ${intervalSliderPct}%;`}
-          disabled={!backupEnabled || isBusy}
-          value={intervalStepIndex}
-          oninput={(e) => selectIntervalStep(Number((e.currentTarget as HTMLInputElement).value))}
-        />
-      </div>
 
-      <div class="giant-slider__stops" role="group" aria-label="Paliers d’intervalle">
-        {#each INTERVAL_STEPS as step, idx}
+        <div class="seg-track" role="radiogroup" aria-label="Activer la sauvegarde automatique">
           <button
             type="button"
-            class={[
-              "giant-slider__stop",
-              idx === 0 && "giant-slider__stop--first",
-              idx === INTERVAL_STEPS.length - 1 && "giant-slider__stop--last",
-              idx === intervalStepIndex && "giant-slider__stop--active",
-            ]}
-            style={`left: ${(idx / (INTERVAL_STEPS.length - 1)) * 100}%;`}
-            disabled={!backupEnabled || isBusy}
-            onclick={() => selectIntervalStep(idx)}
+            role="radio"
+            aria-checked={!backupEnabled}
+            class={["seg-btn", !backupEnabled && "seg-btn--active"]}
+            disabled={isBusy}
+            onclick={() => (backupEnabled = false)}
           >
-            {step.label}
+            Désactivée
           </button>
-        {/each}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={backupEnabled}
+            class={["seg-btn", backupEnabled && "seg-btn--active"]}
+            disabled={isBusy}
+            onclick={() => (backupEnabled = true)}
+          >
+            Activée
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Ligne 2 : Intervalle -->
+    <div class={["seg-row", !backupEnabled && "seg-row--disabled"]}>
+      <div class="seg-row__main">
+        <div class="title-row">
+          <span class="seg-row__label">Intervalle</span>
+          <InfoTip
+            text="Fréquence entre deux sauvegardes automatiques. Choisissez Personnalisé pour définir une durée précise ou 0 (sauvegarde à l’arrêt uniquement)."
+          />
+        </div>
+
+        <div class="seg-track" role="radiogroup" aria-label="Intervalle entre deux sauvegardes">
+          {#each INTERVAL_STEPS as step, idx}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={idx === intervalStepIndex}
+              class={["seg-btn", idx === intervalStepIndex && "seg-btn--active"]}
+              disabled={!backupEnabled || isBusy}
+              onclick={() => selectIntervalStep(idx)}
+            >
+              {step.label}
+            </button>
+          {/each}
+        </div>
       </div>
 
       {#if intervalStepIndex === INTERVAL_STEPS.length - 1}
-        <div class="giant-slider__custom">
+        <div class="seg-row__custom">
           <div class="schedule-custom-row" style="margin-top: 0;">
             <label for="backup-custom-interval" class="field__hint" style="font-weight: 600;">
-              Durée personnalisée :
+              Durée :
             </label>
             <input
               id="backup-custom-interval"
@@ -853,68 +835,37 @@
       {/if}
     </div>
 
-    <!-- Slider géant 2 : Versions conservées par compétition -->
-    <div class="giant-slider-block">
-      <div class="giant-slider__head">
-        <label for="backup-keep-slider" class="giant-slider__label">
-          Versions conservées par compétition
-        </label>
-        <span class="giant-slider__value tabular">
-          {formatKeepLabel(backupKeep)}
-        </span>
-      </div>
+    <!-- Ligne 3 : Versions conservées -->
+    <div class={["seg-row", !backupEnabled && "seg-row--disabled"]}>
+      <div class="seg-row__main">
+        <div class="title-row">
+          <span class="seg-row__label">Versions conservées</span>
+          <InfoTip
+            text="Nombre d’anciennes copies conservées par compétition dans l’historique (0 = désactivé, max 200)."
+          />
+        </div>
 
-      <div class="giant-slider__track-wrap">
-        <div class="giant-slider__ticks" aria-hidden="true">
-          {#each KEEP_STEPS as _, idx}
-            <span
-              class={[
-                "giant-slider__tick",
-                idx <= keepStepIndex && "giant-slider__tick--filled",
-                idx === keepStepIndex && "giant-slider__tick--active",
-              ]}
-              style={`left: ${(idx / (KEEP_STEPS.length - 1)) * 100}%;`}
-            ></span>
+        <div class="seg-track" role="radiogroup" aria-label="Versions conservées par compétition">
+          {#each KEEP_STEPS as step, idx}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={idx === keepStepIndex}
+              class={["seg-btn", idx === keepStepIndex && "seg-btn--active"]}
+              disabled={!backupEnabled || isBusy}
+              onclick={() => selectKeepStep(idx)}
+            >
+              {step.label}
+            </button>
           {/each}
         </div>
-        <input
-          id="backup-keep-slider"
-          type="range"
-          min="0"
-          max={KEEP_STEPS.length - 1}
-          step="1"
-          class="giant-slider__range"
-          style={`--slider-pct: ${keepSliderPct}%;`}
-          disabled={!backupEnabled || isBusy}
-          value={keepStepIndex}
-          oninput={(e) => selectKeepStep(Number((e.currentTarget as HTMLInputElement).value))}
-        />
-      </div>
-
-      <div class="giant-slider__stops" role="group" aria-label="Paliers de versions conservées">
-        {#each KEEP_STEPS as step, idx}
-          <button
-            type="button"
-            class={[
-              "giant-slider__stop",
-              idx === 0 && "giant-slider__stop--first",
-              idx === KEEP_STEPS.length - 1 && "giant-slider__stop--last",
-              idx === keepStepIndex && "giant-slider__stop--active",
-            ]}
-            style={`left: ${(idx / (KEEP_STEPS.length - 1)) * 100}%;`}
-            disabled={!backupEnabled || isBusy}
-            onclick={() => selectKeepStep(idx)}
-          >
-            {step.label}
-          </button>
-        {/each}
       </div>
 
       {#if keepStepIndex === KEEP_STEPS.length - 1}
-        <div class="giant-slider__custom">
+        <div class="seg-row__custom">
           <div class="schedule-custom-row" style="margin-top: 0;">
             <label for="backup-keep-panel" class="field__hint" style="font-weight: 600;">
-              Nombre personnalisé :
+              Nombre :
             </label>
             <input
               id="backup-keep-panel"
@@ -922,15 +873,12 @@
               min="0"
               max="200"
               class="input tabular"
-              style="width: 110px;"
+              style="width: 100px;"
               disabled={!backupEnabled || isBusy}
               bind:value={backupKeep}
             />
-            <span class="field__hint">versions</span>
+            <span class="field__hint">versions (0 = désactivé, max 200)</span>
           </div>
-          <span class="field__hint">
-            Nombre d’anciennes copies conservées dans l’historique (0 = désactivé, max : 200).
-          </span>
         </div>
       {/if}
     </div>
