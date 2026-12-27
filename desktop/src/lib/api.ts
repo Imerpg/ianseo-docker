@@ -26,6 +26,7 @@ export const PROGRESS_EVENT_NAME = "stack-progress";
 export const LOG_EVENT_NAME = "log-entry";
 export const APP_UPDATE_PROGRESS_EVENT_NAME = "app-update-progress";
 export const APP_CLOSING_EVENT_NAME = "app-closing";
+export const APP_CLOSE_REQUESTED_EVENT_NAME = "app-close-requested";
 
 export async function getDefaultWorkspaceDir(): Promise<string> {
   return invoke<string>("get_default_workspace_dir");
@@ -63,6 +64,14 @@ export async function onAppClosing(handler: (message: string) => void): Promise<
   return listen<string>(APP_CLOSING_EVENT_NAME, (ev) => handler(ev.payload));
 }
 
+export async function onAppCloseRequested(handler: () => void): Promise<UnlistenFn> {
+  return listen(APP_CLOSE_REQUESTED_EVENT_NAME, () => handler());
+}
+
+export async function closeAppNow(stopStackAndDocker: boolean): Promise<void> {
+  return invoke<void>("close_app_now", { stopStackAndDocker });
+}
+
 export async function installDockerAutomatically(
   approved: boolean,
 ): Promise<DockerInstallOutcome> {
@@ -88,6 +97,10 @@ export async function recommendPort(bindAddress: string): Promise<number> {
 
 export async function generatePasswords(): Promise<GeneratedPasswords> {
   return invoke<GeneratedPasswords>("generate_passwords");
+}
+
+export async function revealDatabasePasswords(): Promise<GeneratedPasswords> {
+  return invoke<GeneratedPasswords>("reveal_database_passwords");
 }
 
 export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
@@ -205,8 +218,11 @@ export async function getBackupOverview(): Promise<BackupOverview> {
   return invoke<BackupOverview>("get_backup_overview");
 }
 
-export async function runCompetitionExport(force: boolean): Promise<BackupOverview> {
-  return invoke<BackupOverview>("run_competition_export", { force });
+export async function runCompetitionExport(
+  force: boolean,
+  code?: string,
+): Promise<BackupOverview> {
+  return invoke<BackupOverview>("run_competition_export", { force, code: code ?? null });
 }
 
 export async function importCompetitionFile(sourcePath: string): Promise<BackupOverview> {
@@ -218,6 +234,10 @@ export async function restoreCompetitionSnapshot(
   fileName: string,
 ): Promise<BackupOverview> {
   return invoke<BackupOverview>("restore_competition_snapshot", { category, fileName });
+}
+
+export async function purgeArchivedBackups(): Promise<BackupOverview> {
+  return invoke<BackupOverview>("purge_archived_backups");
 }
 
 export async function exportSqlDump(targetPath: string): Promise<SqlExportResult> {

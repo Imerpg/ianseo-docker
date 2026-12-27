@@ -1,0 +1,121 @@
+/* ==========================================================================
+   Ianseo Docker — Surcouche visuelle non destructive (Apache mod_substitute)
+   - Survit aux mises à jour officielles d'Ianseo (aucun fichier Ianseo modifié)
+   - Strictement limitée à @media screen : les feuilles de marque et PDF
+     (@media print) restent 100 % inchangés
+   - Désactivable via IANSEO_UI_OVERLAY=0 dans .env (et auto-désactivée si le
+     module communautaire Modules/Custom/THEME est installé)
+   ========================================================================== */
+
+@media print {
+  #ianseo-overlay-toggle {
+    display: none !important;
+  }
+}
+
+@media screen {
+  :root {
+    --io-focus: #0b5cad;
+    --io-btn-bg: #141a1e;
+    --io-btn-ink: #f6f7f4;
+    --io-btn-border: #6e7b87;
+  }
+
+  /* Lisibilité générale et focus clavier WCAG 2.2 AA */
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 3px solid var(--io-focus) !important;
+    outline-offset: 2px !important;
+  }
+
+  input[type="text"],
+  input[type="password"],
+  input[type="number"],
+  input[type="search"],
+  select,
+  textarea {
+    border-radius: 4px;
+    padding: 4px 7px;
+  }
+
+  input[type="submit"],
+  input[type="button"],
+  button {
+    border-radius: 5px;
+    cursor: pointer;
+  }
+
+  table.Tabella {
+    border-collapse: collapse;
+  }
+
+  table.Tabella tr:hover > td {
+    filter: brightness(0.97);
+  }
+
+  /* Bouton flottant discret de bascule clair / sombre */
+  #ianseo-overlay-toggle {
+    position: fixed;
+    right: 14px;
+    bottom: 14px;
+    z-index: 99999;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--io-btn-border);
+    background: var(--io-btn-bg);
+    color: var(--io-btn-ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+    opacity: 0.88;
+    transition: opacity 0.15s ease;
+  }
+
+  #ianseo-overlay-toggle:hover,
+  #ianseo-overlay-toggle:focus-visible {
+    opacity: 1;
+  }
+
+  /* Mode sombre optionnel (persistant dans localStorage).
+     Le filtre est appliqué aux enfants directs de <body> (hors bouton flottant)
+     afin de ne pas créer de containing block sur <html> qui casserait position: fixed. */
+  html[data-ianseo-theme="dark"],
+  html[data-ianseo-theme="dark"] body {
+    color-scheme: dark;
+    background-color: #11161b;
+    min-height: 100vh;
+  }
+
+  html[data-ianseo-theme="dark"] body > :not(#ianseo-overlay-toggle) {
+    filter: invert(0.9) hue-rotate(180deg);
+  }
+
+  /* Ne pas inverser les photos d'archers, blasons, logos, vidéos */
+  html[data-ianseo-theme="dark"] body > :not(#ianseo-overlay-toggle) img,
+  html[data-ianseo-theme="dark"] body > :not(#ianseo-overlay-toggle) svg,
+  html[data-ianseo-theme="dark"] body > :not(#ianseo-overlay-toggle) canvas,
+  html[data-ianseo-theme="dark"] body > :not(#ianseo-overlay-toggle) video,
+  html[data-ianseo-theme="dark"] body > :not(#ianseo-overlay-toggle) iframe {
+    filter: invert(1) hue-rotate(180deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #ianseo-overlay-toggle {
+    transition: none;
+  }
+}

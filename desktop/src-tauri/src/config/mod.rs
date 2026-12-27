@@ -37,80 +37,110 @@ pub fn custom_modules_catalog() -> Vec<CustomModuleInfo> {
         (
             "AUTH",
             "Authentification & inscriptions",
-            "Multi-comptes et inscriptions en ligne",
-            "https://github.com/Steph-Krs/IanseoModules/blob/main/AUTH/README_AUTH.md",
+            "Multi-comptes, inscriptions en ligne et gestion sur place",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/AUTH/README_AUTH_FR.md",
         ),
         (
             "AUTO_SEND",
             "Envoi automatique",
-            "Envoi automatique des résultats",
+            "Envoi automatique des résultats et gestion planifiée ISK-NG",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/AUTO_SEND/README_AUTO_SEND_FR.md",
+        ),
+        (
+            "CONTROLE_TXT",
+            "Contrôle du TXT (FFTA)",
+            "Vérification du fichier de résultats FFTA avant dépôt",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/CONTROLE_TXT/README_CONTROLE_TXT_FR.md",
         ),
         (
             "EXPORT_LISTE",
             "Export liste participants",
-            "Export CSV des participants",
+            "Export CSV des participants enrichi (agrément et club)",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/EXPORT_LISTE/README_EXPORT_LISTE.md",
+        ),
+        (
+            "GFX",
+            "Habillage vidéo",
+            "Régie et habillage live à l’écran des finales filmées (OBS, vMix, CasparCG)",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/GFX/README_GFX_FR.md",
         ),
         (
             "GUIDE",
             "Guide interactif",
-            "Aide et guide pas-à-pas intégré dans Ianseo",
-            "https://github.com/Steph-Krs/IanseoModules/blob/main/GUIDE/README_GUIDE.md",
+            "Aide et guide pas-à-pas intégré sur toutes les pages d’Ianseo",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/GUIDE/README_GUIDE_FR.md",
+        ),
+        (
+            "LITE_MONITOR",
+            "Moniteur ISK Lite",
+            "Écrans Résultats et Contrôle du terrain pour les compétitions ISK Lite",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/LITE_MONITOR/README_LITE_MONITOR_FR.md",
+        ),
+        (
+            "OCR",
+            "Lecture feuilles de marque (OCR)",
+            "Reconnaissance par caméra des feuilles de marque imprimées",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/OCR/README_OCR_FR.md",
         ),
         (
             "POULES",
             "Poules & commentateur",
-            "Gestion des poules et vue commentateur",
-            "https://github.com/Steph-Krs/IanseoModules/blob/main/POULES/README_POULES.md",
+            "Enjeux live, classements temps réel et vue commentateur Round Robin",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/POULES/README_POULES_FR.md",
         ),
         (
             "PRONO",
             "Pronostics en direct",
-            "Animation de pronostics en direct pendant la compétition",
+            "Animation de pronostics à points volée par volée pendant la compétition",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/PRONO/README_PRONO.md",
         ),
         (
             "REPARTITION_EPREUVES",
             "Répartition des épreuves",
-            "Outil de répartition des épreuves",
+            "Attribution des cibles en masse pour les grandes compétitions",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/REPARTITION_EPREUVES/README_REPARTITION_EPREUVES.md",
         ),
         (
             "SCORECARD_SPLITTER",
             "Découpage feuilles de marque",
-            "Feuilles de marque regroupées par club ou par archer",
+            "Feuilles de marque regroupées en PDF par club ou par archer",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/SCORECARD_SPLITTER/README_SCORECARD_SPLITTER_FR.md",
         ),
         (
             "SELEC",
             "Sélection Équipe de France",
-            "Gestion des sélections Équipe de France",
+            "Calcul des classements d’une épreuve de sélection nationale",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/SELEC/README_SELEC.md",
         ),
         (
             "SYNCHRO_FFTA",
             "Passerelle FFTA",
-            "Synchronisation avec l'extranet FFTA",
+            "Synchronisation et dépôt de résultats avec l’extranet FFTA",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/SYNCHRO_FFTA/README_SYNCHRO_FFTA.md",
         ),
         (
             "THEME",
             "Thème & mode sombre",
-            "Personnalisation des couleurs et mode sombre",
+            "Mode sombre et palettes de couleurs pour l’interface Ianseo",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/THEME/README_THEME_FR.md",
         ),
         (
             "TIRAGE",
             "Tirage au sort en direct",
-            "Affichage et gestion du tirage au sort en direct",
+            "Écran public animé, régie et vue commentateurs pour tirage au sort",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/TIRAGE/README_TIRAGE_FR.md",
         ),
         (
             "TNM",
             "Trophée National des Mixtes",
-            "Spécificités du Trophée National des Mixtes",
+            "Spécificités et gestion du Trophée National des Mixtes",
             "https://github.com/Steph-Krs/IanseoModules/blob/main/TNM/README_TNM.md",
+        ),
+        (
+            "TRAINING",
+            "Entraînement",
+            "Création rapide d’entraînements, duels simulés et suivi des archers",
+            "https://github.com/Steph-Krs/IanseoModules/blob/main/TRAINING/README_TRAINING_FR.md",
         ),
     ];
 
@@ -124,6 +154,9 @@ pub fn custom_modules_catalog() -> Vec<CustomModuleInfo> {
         })
         .collect()
 }
+
+/// Sentinel returned to the frontend in `DashboardSnapshot.settings` instead of cleartext secrets.
+pub const MASKED_SECRET: &str = "__IANSEO_SECRET_MASKED__";
 
 fn default_db_host() -> String {
     "db".to_string()
@@ -164,6 +197,8 @@ pub struct EnvSettings {
     pub ianseo_update_force: bool,
     pub ianseo_modules: String,
     pub ianseo_modules_lang: String,
+    #[serde(default = "default_true")]
+    pub ianseo_ui_overlay: bool,
     pub ianseo_backup_enabled: bool,
     pub ianseo_backup_dir: String,
     pub ianseo_backup_interval: u64,
@@ -180,27 +215,28 @@ impl Default for EnvSettings {
             ianseo_version: "20250210".to_string(),
             ianseo_zip_sha256: String::new(),
             web_port: 80,
-            web_bind_address: "0.0.0.0".to_string(),
+            web_bind_address: "127.0.0.1".to_string(),
             mysql_database: "ianseo".to_string(),
             mysql_user: "ianseo".to_string(),
             mysql_password: "ianseo".to_string(),
             mysql_root_password: "ianseo_root".to_string(),
             db_host: default_db_host(),
             mysql_ssl_skip: true,
-            ianseo_auto_update: true,
+            ianseo_auto_update: false,
             ianseo_url: default_ianseo_url(),
             ianseo_update_user: String::new(),
             ianseo_update_pass: String::new(),
             ianseo_update_force: false,
             ianseo_modules: "none".to_string(),
             ianseo_modules_lang: "fr".to_string(),
+            ianseo_ui_overlay: true,
             ianseo_backup_enabled: true,
             ianseo_backup_dir: "./backups".to_string(),
             ianseo_backup_interval: 300,
             ianseo_backup_pictures: true,
             ianseo_backup_keep: 10,
             ianseo_auto_import: true,
-            ianseo_import_overwrite: true,
+            ianseo_import_overwrite: false,
         }
     }
 }
@@ -225,6 +261,35 @@ impl EnvSettings {
             uses_default_root_password,
             exposed_on_lan,
             high_risk,
+        }
+    }
+
+    /// Return a copy whose non-empty secret fields are replaced with `MASKED_SECRET`
+    /// so routine dashboard snapshots never transmit cleartext passwords into the webview.
+    pub fn with_redacted_secrets(&self) -> Self {
+        let mut copy = self.clone();
+        if !copy.mysql_password.is_empty() {
+            copy.mysql_password = MASKED_SECRET.to_string();
+        }
+        if !copy.mysql_root_password.is_empty() {
+            copy.mysql_root_password = MASKED_SECRET.to_string();
+        }
+        if !copy.ianseo_update_pass.is_empty() {
+            copy.ianseo_update_pass = MASKED_SECRET.to_string();
+        }
+        copy
+    }
+
+    /// Restore real secrets from `current` whenever a redacted sentinel is submitted back.
+    pub fn resolve_masked_secrets(&mut self, current: &Self) {
+        if self.mysql_password == MASKED_SECRET {
+            self.mysql_password = current.mysql_password.clone();
+        }
+        if self.mysql_root_password == MASKED_SECRET {
+            self.mysql_root_password = current.mysql_root_password.clone();
+        }
+        if self.ianseo_update_pass == MASKED_SECRET {
+            self.ianseo_update_pass = current.ianseo_update_pass.clone();
         }
     }
 
@@ -274,25 +339,20 @@ impl EnvSettings {
         if self.ianseo_modules_lang != "fr" && self.ianseo_modules_lang != "en" {
             return Err("La langue des modules complémentaires doit être « fr » ou « en ».".to_string());
         }
-        if self.ianseo_modules.trim().is_empty()
-            || !self
-                .ianseo_modules
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
+        let modules_valid = !self.ianseo_modules.trim().is_empty()
+            && self.ianseo_modules.split(',').all(|part| {
+                !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+        if !modules_valid {
             return Err(
-                "La sélection de modules complémentaires est invalide (utilisez none, all ou un identifiant de module)."
+                "La sélection de modules complémentaires est invalide (utilisez none, all ou des identifiants séparés par des virgules)."
                     .to_string(),
             );
         }
         if self.ianseo_backup_dir.trim().is_empty() {
             return Err("Le dossier de sauvegarde ne peut pas être vide.".to_string());
         }
-        if self.ianseo_url.trim().is_empty()
-            || (!self.ianseo_url.starts_with("http://") && !self.ianseo_url.starts_with("https://"))
-        {
-            return Err("L'URL interne de mise à jour doit commencer par http:// ou https://.".to_string());
-        }
+        validate_internal_ianseo_url(&self.ianseo_url)?;
         Ok(())
     }
 
@@ -321,6 +381,10 @@ impl EnvSettings {
             ),
             ("IANSEO_MODULES", self.ianseo_modules.clone()),
             ("IANSEO_MODULES_LANG", self.ianseo_modules_lang.clone()),
+            (
+                "IANSEO_UI_OVERLAY",
+                if self.ianseo_ui_overlay { "1" } else { "0" }.to_string(),
+            ),
             (
                 "IANSEO_BACKUP_ENABLED",
                 if self.ianseo_backup_enabled { "1" } else { "0" }.to_string(),
@@ -366,7 +430,11 @@ impl EnvSettings {
             &self.mysql_root_password,
             &self.ianseo_update_pass,
         ] {
-            if candidate.len() >= 4 && candidate != "ianseo" && candidate != "ianseo_root" {
+            if candidate.len() >= 4
+                && candidate != "ianseo"
+                && candidate != "ianseo_root"
+                && candidate != MASKED_SECRET
+            {
                 out.push(candidate.clone());
             }
         }
@@ -376,7 +444,7 @@ impl EnvSettings {
     /// Plain-text configuration summary safe for diagnostic reports (all secrets redacted).
     pub fn redacted_summary(&self) -> String {
         format!(
-            "IANSEO_VERSION={}\nWEB_PORT={}\nWEB_BIND_ADDRESS={}\nMYSQL_DATABASE={}\nMYSQL_USER={}\nMYSQL_PASSWORD=[MASQUÉ]\nMYSQL_ROOT_PASSWORD=[MASQUÉ]\nDB_HOST={}\nMYSQL_SSL_SKIP={}\nIANSEO_AUTO_UPDATE={}\nIANSEO_UPDATE_FORCE={}\nIANSEO_MODULES={}\nIANSEO_MODULES_LANG={}\nIANSEO_BACKUP_ENABLED={}\nIANSEO_BACKUP_DIR={}\nIANSEO_BACKUP_INTERVAL={}\nIANSEO_BACKUP_PICTURES={}\nIANSEO_BACKUP_KEEP={}\nIANSEO_AUTO_IMPORT={}\nIANSEO_IMPORT_OVERWRITE={}",
+            "IANSEO_VERSION={}\nWEB_PORT={}\nWEB_BIND_ADDRESS={}\nMYSQL_DATABASE={}\nMYSQL_USER={}\nMYSQL_PASSWORD=[MASQUÉ]\nMYSQL_ROOT_PASSWORD=[MASQUÉ]\nDB_HOST={}\nMYSQL_SSL_SKIP={}\nIANSEO_AUTO_UPDATE={}\nIANSEO_UPDATE_FORCE={}\nIANSEO_MODULES={}\nIANSEO_MODULES_LANG={}\nIANSEO_UI_OVERLAY={}\nIANSEO_BACKUP_ENABLED={}\nIANSEO_BACKUP_DIR={}\nIANSEO_BACKUP_INTERVAL={}\nIANSEO_BACKUP_PICTURES={}\nIANSEO_BACKUP_KEEP={}\nIANSEO_AUTO_IMPORT={}\nIANSEO_IMPORT_OVERWRITE={}",
             self.ianseo_version,
             self.web_port,
             self.web_bind_address,
@@ -388,6 +456,7 @@ impl EnvSettings {
             if self.ianseo_update_force { "1" } else { "0" },
             self.ianseo_modules,
             self.ianseo_modules_lang,
+            if self.ianseo_ui_overlay { "1" } else { "0" },
             if self.ianseo_backup_enabled { "1" } else { "0" },
             self.ianseo_backup_dir,
             self.ianseo_backup_interval,
@@ -397,6 +466,113 @@ impl EnvSettings {
             if self.ianseo_import_overwrite { "1" } else { "0" },
         )
     }
+}
+
+/// Strictly restrict `IANSEO_URL` to local container endpoints (`http://localhost/...` or
+/// `http://127.0.0.1/...`) without characters that could inject `curl --config` directives.
+fn validate_internal_ianseo_url(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'' || c == '\\')
+    {
+        return Err(
+            "L'URL interne de mise à jour contient des caractères non autorisés (espaces, guillemets ou retours à la ligne)."
+                .to_string(),
+        );
+    }
+    let parsed = tauri::Url::parse(trimmed)
+        .map_err(|_| "L'URL interne de mise à jour est invalide.".to_string())?;
+    if parsed.scheme() != "http" {
+        return Err(
+            "L'URL interne de mise à jour doit utiliser http:// sur localhost ou 127.0.0.1."
+                .to_string(),
+        );
+    }
+    match parsed.host_str() {
+        Some("localhost") | Some("127.0.0.1") => {}
+        _ => {
+            return Err(
+                "L'URL interne de mise à jour doit cibler exclusivement localhost ou 127.0.0.1."
+                    .to_string(),
+            );
+        }
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(
+            "L'URL interne de mise à jour ne doit contenir ni identifiants, ni paramètres de requête, ni fragment."
+                .to_string(),
+        );
+    }
+    let path = parsed.path();
+    if !path.starts_with("/ianseo/Update/")
+        || path.contains("..")
+        || !path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
+    {
+        return Err(
+            "L'URL interne de mise à jour doit pointer vers /ianseo/Update/ (ex. http://localhost/ianseo/Update/index-action.php)."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Validate a user-supplied file path for export/import commands (rejects empty paths, control
+/// characters, parent traversal, dotfiles, and unexpected extensions).
+pub fn validate_user_file_path(
+    raw: &str,
+    allowed_extensions: &[&str],
+    label: &str,
+) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c == '\0') {
+        return Err(format!("{label} : chemin de fichier invalide."));
+    }
+    let path = PathBuf::from(trimmed);
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!(
+            "{label} : le chemin ne doit pas contenir de segment parent (« .. »)."
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("{label} : nom de fichier manquant."))?;
+    if file_name.starts_with('.') {
+        return Err(format!(
+            "{label} : l'écriture vers un fichier caché (« {file_name} ») est refusée."
+        ));
+    }
+    if !allowed_extensions.is_empty() {
+        let ext_ok = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| {
+                allowed_extensions
+                    .iter()
+                    .any(|allowed| e.eq_ignore_ascii_case(allowed))
+            })
+            .unwrap_or(false);
+        if !ext_ok {
+            let exts = allowed_extensions
+                .iter()
+                .map(|e| format!(".{e}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "{label} : extension attendue ({exts})."
+            ));
+        }
+    }
+    Ok(path)
 }
 
 fn validate_identifier(label: &str, value: &str) -> Result<(), String> {
@@ -417,6 +593,11 @@ fn validate_identifier(label: &str, value: &str) -> Result<(), String> {
 pub fn validate_password_value(label: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!("{label} ne peut pas être vide."));
+    }
+    if value.contains(MASKED_SECRET) {
+        return Err(format!(
+            "{label} contient le marqueur interne masqué : saisissez un nouveau mot de passe complet."
+        ));
     }
     if let Some(bad) = value.chars().find(|c| FORBIDDEN_ENV_CHARS.contains(c)) {
         return Err(format!(
@@ -556,6 +737,7 @@ impl EnvDocument {
             ianseo_update_force: get_bool("IANSEO_UPDATE_FORCE", defaults.ianseo_update_force),
             ianseo_modules: get_str("IANSEO_MODULES", defaults.ianseo_modules),
             ianseo_modules_lang: get_str("IANSEO_MODULES_LANG", defaults.ianseo_modules_lang),
+            ianseo_ui_overlay: get_bool("IANSEO_UI_OVERLAY", defaults.ianseo_ui_overlay),
             ianseo_backup_enabled: get_bool(
                 "IANSEO_BACKUP_ENABLED",
                 defaults.ianseo_backup_enabled,
@@ -699,7 +881,7 @@ pub fn write_env_atomic(target: &Path, content: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
+pub fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -732,6 +914,23 @@ fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
             .map_err(|e| format!("Erreur d'écriture dans {} : {e}", path.display()))?;
         file.sync_all()
             .map_err(|e| format!("Erreur de synchronisation disque : {e}"))?;
+        drop(file);
+
+        // Restrict NTFS ACLs to the current Windows user (best-effort; never leaks passwords).
+        #[cfg(target_os = "windows")]
+        if let Ok(username) = std::env::var("USERNAME") {
+            let trimmed = username.trim();
+            if !trimmed.is_empty() && !trimmed.contains(['/', '\\', '"', ';', '&', '|']) {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let grant_arg = format!("{trimmed}:(R,W)");
+                let _ = std::process::Command::new("icacls")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .arg(path)
+                    .args(["/inheritance:r", "/grant:r", &grant_arg])
+                    .output();
+            }
+        }
         Ok(())
     }
 }
@@ -820,6 +1019,11 @@ MYSQL_PASSWORD=oldpass
     #[test]
     fn security_warnings_flag_default_passwords_on_lan() {
         let mut s = EnvSettings::default();
+        // Safe default binds localhost only
+        assert!(!s.security_warnings().exposed_on_lan);
+        assert!(!s.security_warnings().high_risk);
+
+        s.web_bind_address = "0.0.0.0".to_string();
         let w = s.security_warnings();
         assert!(w.uses_default_mysql_password);
         assert!(w.uses_default_root_password);
@@ -888,6 +1092,15 @@ MYSQL_PASSWORD=oldpass
         s.ianseo_update_pass = "DevUpdateSecret99".to_string();
         s.ianseo_backup_pictures = false;
         s.mysql_ssl_skip = false;
+        s.ianseo_modules = "GUIDE,THEME,POULES".to_string();
+        assert!(s.validate().is_ok());
+
+        s.ianseo_modules = "GUIDE,,POULES".to_string();
+        assert!(s.validate().is_err());
+
+        s.ianseo_modules = "GUIDE;rm -rf /".to_string();
+        assert!(s.validate().is_err());
+
         s.ianseo_modules = "GUIDE".to_string();
         assert!(s.validate().is_ok());
 
@@ -898,7 +1111,83 @@ MYSQL_PASSWORD=oldpass
         assert!(summary.contains("IANSEO_BACKUP_PICTURES=0"));
 
         let catalog = custom_modules_catalog();
-        assert_eq!(catalog.len(), 13);
+        assert_eq!(catalog.len(), 18);
         assert!(catalog.iter().any(|m| m.id == "SYNCHRO_FFTA"));
+        assert!(catalog.iter().any(|m| m.id == "GFX"));
+        assert!(catalog.iter().any(|m| m.id == "TRAINING"));
+        assert!(catalog.iter().any(|m| m.id == "CONTROLE_TXT"));
+        assert!(catalog.iter().any(|m| m.id == "LITE_MONITOR"));
+        assert!(catalog.iter().any(|m| m.id == "OCR"));
+    }
+
+    #[test]
+    fn ianseo_url_blocks_external_hosts_and_curl_config_injection() {
+        let mut s = EnvSettings::default();
+        assert!(s.validate().is_ok());
+
+        s.ianseo_url = "http://127.0.0.1:8080/ianseo/Update/index-action.php".to_string();
+        assert!(s.validate().is_ok());
+
+        for bad in [
+            "http://evil.example.com/ianseo/Update/index-action.php",
+            "https://localhost/ianseo/Update/index-action.php",
+            "http://localhost/other/path.php",
+            "http://localhost/ianseo/Update/../../etc/passwd",
+            "http://localhost/ianseo/Update/index.php\"\noutput=/tmp/pwn",
+            "http://localhost/ianseo/Update/index.php -o /tmp/pwn",
+            "http://user:pass@localhost/ianseo/Update/index-action.php",
+            "http://localhost/ianseo/Update/index-action.php?foo=bar",
+            "http://localhost/ianseo/Update/index-action.php#frag",
+            "http://localhost/ianseo/Update/%2e%2e/index.php",
+        ] {
+            s.ianseo_url = bad.to_string();
+            assert!(s.validate().is_err(), "expected rejection for: {bad}");
+        }
+    }
+
+    #[test]
+    fn password_validator_blocks_masked_secret_sentinel_and_mutations() {
+        assert!(validate_password_value("Mot de passe", MASKED_SECRET).is_err());
+        assert!(validate_password_value("Mot de passe", &format!("{MASKED_SECRET}extra")).is_err());
+        let s = EnvSettings {
+            ianseo_update_pass: format!("{MASKED_SECRET}1"),
+            ..Default::default()
+        };
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn redacted_settings_round_trip_preserves_real_secrets() {
+        let real = EnvSettings {
+            mysql_password: generate_strong_password(24),
+            mysql_root_password: generate_strong_password(24),
+            ianseo_update_pass: "CustomUpdatePass42".to_string(),
+            ianseo_ui_overlay: false,
+            ..Default::default()
+        };
+
+        let redacted = real.with_redacted_secrets();
+        assert_eq!(redacted.mysql_password, MASKED_SECRET);
+        assert_eq!(redacted.mysql_root_password, MASKED_SECRET);
+        assert_eq!(redacted.ianseo_update_pass, MASKED_SECRET);
+        assert!(!redacted.ianseo_ui_overlay);
+
+        let mut submitted = redacted.clone();
+        submitted.web_port = 8088;
+        submitted.resolve_masked_secrets(&real);
+        assert_eq!(submitted.mysql_password, real.mysql_password);
+        assert_eq!(submitted.mysql_root_password, real.mysql_root_password);
+        assert_eq!(submitted.ianseo_update_pass, real.ianseo_update_pass);
+        assert_eq!(submitted.web_port, 8088);
+    }
+
+    #[test]
+    fn user_file_path_validation_blocks_traversal_dotfiles_and_wrong_ext() {
+        assert!(validate_user_file_path("/tmp/report.txt", &["txt", "log"], "Rapport").is_ok());
+        assert!(validate_user_file_path("/tmp/dump.SQL", &["sql"], "SQL").is_ok());
+        assert!(validate_user_file_path("/tmp/.env", &["txt"], "Rapport").is_err());
+        assert!(validate_user_file_path("/tmp/../etc/passwd.txt", &["txt"], "Rapport").is_err());
+        assert!(validate_user_file_path("/tmp/report.sh", &["txt", "log"], "Rapport").is_err());
+        assert!(validate_user_file_path("   ", &["txt"], "Rapport").is_err());
     }
 }

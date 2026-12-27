@@ -10,7 +10,7 @@ jobs:
     name: Lint (ShellCheck, Hadolint, Compose)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Run ShellCheck on shell scripts
         run: shellcheck web/web_prep.sh web/ianseo-backup.sh
@@ -18,8 +18,84 @@ jobs:
       - name: Check PHP syntax of backup engine
         run: php -l web/ianseo_backup.php
 
+      - name: Verify PHP backup engine Ianseo API contract & checksum guardrails
+        run: |
+          php -r '
+            $src = file_get_contents("web/ianseo_backup.php");
+            if ($src === false) { fwrite(STDERR, "Cannot read web/ianseo_backup.php\n"); exit(1); }
+
+            // 1. Guard against calling nonexistent Ianseo safe_* helpers (e.g. safe_fetch_row)
+            $allowedSafe = ["safe_r_sql", "safe_fetch", "safe_code_base"];
+            preg_match_all("/\b(safe_[a-zA-Z0-9_]+)\s*\(/", $src, $calls);
+            foreach (array_unique($calls[1]) as $fn) {
+                if (!in_array($fn, $allowedSafe, true)) {
+                    fwrite(STDERR, "Disallowed/unknown Ianseo helper call: {$fn}()\n");
+                    exit(1);
+                }
+            }
+
+            // 2. Unit-test compute_db_tables_checksum() including NULL checksum bailout
+            if (!preg_match("/function compute_db_tables_checksum.*?\n\}/s", $src, $m)) {
+                fwrite(STDERR, "compute_db_tables_checksum() not found\n");
+                exit(1);
+            }
+            $mode = "ok";
+            function safe_r_sql($sql) {
+                global $mode;
+                if (str_contains($sql, "information_schema.TABLES")) {
+                    return new ArrayIterator([
+                        (object)["table_name" => "Tournament"],
+                        (object)["table_name" => "Entries"],
+                    ]);
+                }
+                if (str_starts_with($sql, "CHECKSUM TABLE")) {
+                    if ($mode === "ok") {
+                        return new ArrayIterator([
+                            (object)["Table" => "ianseo.Entries", "Checksum" => 111],
+                            (object)["Table" => "ianseo.Tournament", "Checksum" => 222],
+                        ]);
+                    }
+                    if ($mode === "null") {
+                        return new ArrayIterator([
+                            (object)["Table" => "ianseo.Entries", "Checksum" => 111],
+                            (object)["Table" => "ianseo.Tournament", "Checksum" => null],
+                        ]);
+                    }
+                    if ($mode === "short") {
+                        return new ArrayIterator([
+                            (object)["Table" => "ianseo.Entries", "Checksum" => 111],
+                        ]);
+                    }
+                }
+                return false;
+            }
+            function safe_fetch($q) {
+                if (!$q->valid()) return false;
+                $v = $q->current();
+                $q->next();
+                return $v;
+            }
+            eval($m[0]);
+            $h1 = compute_db_tables_checksum(true);
+            if (!preg_match("/^[0-9a-f]{64}$/", $h1)) {
+                fwrite(STDERR, "Expected 64-hex checksum, got: {$h1}\n");
+                exit(1);
+            }
+            $mode = "null";
+            if (compute_db_tables_checksum(true) !== "") {
+                fwrite(STDERR, "Expected empty bailout when a table returns NULL checksum\n");
+                exit(1);
+            }
+            $mode = "short";
+            if (compute_db_tables_checksum(true) !== "") {
+                fwrite(STDERR, "Expected empty bailout when CHECKSUM TABLE omits a table\n");
+                exit(1);
+            }
+            echo "PHP backup contract & checksum guardrails OK\n";
+          '
+
       - name: Run Hadolint on Dockerfile
-        uses: hadolint/hadolint-action@v3.1.0
+        uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf # v3.1.0
         with:
           dockerfile: Dockerfile
           failure-threshold: warning
@@ -38,7 +114,7 @@ jobs:
     needs: lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Start stack with default settings and wait for healthy
         run: docker compose up -d --build --wait --wait-timeout 360
@@ -60,18 +136,34 @@ jobs:
           echo "$headers" | grep -qi "^X-Content-Type-Options: nosniff"
           echo "$headers" | grep -qi "^X-Frame-Options: SAMEORIGIN"
           echo "$headers" | grep -qi "^Referrer-Policy: strict-origin-when-cross-origin"
+          echo "$headers" | grep -qi "^Permissions-Policy:"
+          echo "$headers" | grep -qi "^Content-Security-Policy: frame-ancestors 'self'"
 
-          # Dangerous / sensitive Ianseo endpoints are blocked (403)
+          # Dangerous / sensitive Ianseo endpoints, dotfiles, and remote /ianseo/Update/ (any case) are blocked (403)
           for path in \
             /ianseo/info.php \
             /ianseo/RepairXAMPP.php \
             /ianseo/Install/ \
             /ianseo/Common/config.inc.php \
-            /ianseo/Modules/Help/RepairTables.php; do
+            /ianseo/Modules/Help/RepairTables.php \
+            /ianseo/.ianseo_extracted \
+            /ianseo/Update/ \
+            /ianseo/UPDATE/; do
             code=$(curl -sS -o /dev/null -w "%{http_code}" "http://localhost${path}")
             echo "GET ${path} -> HTTP ${code}"
             test "$code" -eq 403
           done
+
+          # /ianseo/Update/ remains reachable strictly from inside container localhost
+          local_update_code=$(docker compose exec -T web curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1/ianseo/Update/)
+          echo "Container localhost GET /ianseo/Update/ -> HTTP ${local_update_code}"
+          test "$local_update_code" -eq 200 -o "$local_update_code" -eq 302
+
+          # Update-resilient Apache UI overlay assets are served and injected into HTML
+          overlay_code=$(curl -sS -o /dev/null -w "%{http_code}" http://localhost/ianseo-overlay/overlay.css)
+          echo "GET /ianseo-overlay/overlay.css -> HTTP ${overlay_code}"
+          test "$overlay_code" -eq 200
+          curl -sS -L http://localhost/ianseo/ | grep -q "/ianseo-overlay/overlay.css"
 
       - name: Verify hardened file permissions (no world-writable files)
         run: |
@@ -79,7 +171,7 @@ jobs:
           echo "World-writable entries under /var/www/html/ianseo: ${ww_count}"
           test "$ww_count" -eq 0
 
-      - name: Verify competition backup, skip-unchanged, modified re-import, wipe recovery & archive
+      - name: Verify competition backup, data-safety guards, targeted restore, wipe recovery & archive
         run: |
           wait_healthy() {
             for i in $(seq 1 60); do
@@ -106,12 +198,14 @@ jobs:
           test -s backups/competitions/CITEST01.ianseo
           test -s backups/competitions/22222222.ianseo
           test -s backups/.sync_state.json
+          jq -e '.competitions | (.CITEST01.db_tables_checksum | test("^[0-9a-f]{64}$")) and (.["22222222"].db_tables_checksum | test("^[0-9a-f]{64}$"))' backups/.sync_state.json
           ls backups/history/CITEST01_*.ianseo
           ls backups/history/22222222_*.ianseo
           docker compose exec -T web ianseo-backup status | grep -q "CITEST01.*in-sync"
           docker compose exec -T web ianseo-backup status | grep -q "22222222.*in-sync"
+          docker compose exec -T web ianseo-backup status --json | jq -e '.competitions | length == 2 and all(.[]; .state == "in-sync")'
 
-          # Save v1 archive copy for the modified-file re-import test below
+          # Save v1 archive copy for the safety & targeted-restore tests below
           cp backups/competitions/CITEST01.ianseo /tmp/ci_test_v1.ianseo
 
           # 3. Verify idempotent restart skips both unchanged competitions
@@ -119,26 +213,46 @@ jobs:
           wait_healthy
           docker compose logs --tail=60 web | grep -q "import summary: imported=0, updated=0, skipped=2, errors=0"
 
-          # 4. Update competition in DB -> export v2 -> replace file with v1 -> restart triggers re-import + pre-import snapshot
+          # 4a. Safe default (IANSEO_IMPORT_OVERWRITE=0) + missing .sync_state.json must NOT overwrite newer DB data
           db_query "UPDATE Tournament SET ToName='CI Backup Test v2' WHERE ToCode='CITEST01';"
+          docker compose exec -T web ianseo-backup status --json | jq -e '.competitions[] | select(.code == "CITEST01") | .state == "db-modified"'
           docker compose exec -T web ianseo-backup export
           sleep 1
           cp /tmp/ci_test_v1.ianseo backups/competitions/CITEST01.ianseo
+          rm -f backups/.sync_state.json
           docker compose restart web
           wait_healthy
-          restored_name=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='CITEST01';")
-          echo "Name after modified-file re-import: ${restored_name}"
-          test "$restored_name" = "CI Backup Test v1"
-          ls backups/history/CITEST01_*_pre-import.ianseo
+          protected_name=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='CITEST01';")
+          echo "Name after stale file + lost sync_state restart: ${protected_name}"
+          test "$protected_name" = "CI Backup Test v2"
 
-          # 5. Simulate full volume wipe (down -v) while keeping ./backups -> startup auto-imports both competitions
+          # 4b. Targeted single-competition restore (--force --file=CITEST01.ianseo) restores CITEST01 with pre-import snapshot
+          #     without touching unrelated competition 22222222
+          db_query "UPDATE Tournament SET ToName='Numeric Code Test v2' WHERE ToCode='22222222';"
+          cp /tmp/ci_test_v1.ianseo backups/competitions/CITEST01.ianseo
+          docker compose exec -T web ianseo-backup import --force --file=CITEST01.ianseo
+          restored_name=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='CITEST01';")
+          untouched_num=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='22222222';")
+          echo "After targeted restore: CITEST01=${restored_name} / 22222222=${untouched_num}"
+          test "$restored_name" = "CI Backup Test v1"
+          test "$untouched_num" = "Numeric Code Test v2"
+          ls backups/history/CITEST01_*_pre-import.ianseo
+          docker compose exec -T web ianseo-backup export
+
+          # 4c. With IANSEO_AUTO_IMPORT=0 and an empty DB, startup export must NEVER archive existing .ianseo backups
           docker compose down -v
-          docker compose up -d --wait --wait-timeout 360
+          IANSEO_AUTO_IMPORT=0 docker compose up -d --wait --wait-timeout 360
+          test -s backups/competitions/CITEST01.ianseo
+          test -s backups/competitions/22222222.ianseo
+          test ! -d backups/archived || test -z "$(ls -A backups/archived)"
+
+          # 5. Re-enable IANSEO_AUTO_IMPORT=1 on the wiped DB -> startup auto-imports both competitions
+          IANSEO_AUTO_IMPORT=1 docker compose up -d --wait --wait-timeout 360
           recovered_name=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='CITEST01';")
           recovered_num=$(db_query "SELECT ToName FROM Tournament WHERE ToCode='22222222';")
           echo "Names after full DB wipe recovery: ${recovered_name} / ${recovered_num}"
           test "$recovered_name" = "CI Backup Test v1"
-          test "$recovered_num" = "Numeric Code Test"
+          test "$recovered_num" = "Numeric Code Test v2"
 
           # 6. Delete competitions in DB -> export archives backups so next restart does not resurrect them
           db_query "DELETE FROM Tournament WHERE ToCode IN ('CITEST01', '22222222');"
@@ -175,22 +289,22 @@ jobs:
     name: Desktop App (Svelte Check, Clippy & Rust Tests)
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
       - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
 
       - name: Cache Rust build artifacts
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: desktop/src-tauri
 
@@ -205,11 +319,12 @@ jobs:
             libssl-dev \
             patchelf
 
-      - name: Frontend install, typecheck, and build
+      - name: Frontend install, typecheck, tests, and build
         working-directory: desktop
         run: |
           npm ci
           npm run check
+          npm run test
           npm run build
 
       - name: Rust Clippy (strict) and unit/integration tests

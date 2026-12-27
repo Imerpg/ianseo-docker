@@ -57,6 +57,9 @@ export interface LogEntry {
   raw: string;
 }
 
+/** Sentinel returned by the Rust backend for redacted secret fields in DashboardSnapshot. */
+export const MASKED_SECRET = "__IANSEO_SECRET_MASKED__";
+
 export interface EnvSettings {
   ianseoVersion: string;
   ianseoZipSha256: string;
@@ -75,6 +78,7 @@ export interface EnvSettings {
   ianseoUpdateForce: boolean;
   ianseoModules: string;
   ianseoModulesLang: string;
+  ianseoUiOverlay: boolean;
   ianseoBackupEnabled: boolean;
   ianseoBackupDir: string;
   ianseoBackupInterval: number;
@@ -178,6 +182,7 @@ export interface DashboardSnapshot {
   hasExistingDbVolume: boolean;
   localUrl: string;
   lanAddresses: LanAddress[];
+  backupDir: string;
   lastError: AppError | null;
   autoUpdateApp: boolean;
   autoStartDockerConsent: boolean;

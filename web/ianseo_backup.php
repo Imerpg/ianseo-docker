@@ -7,7 +7,7 @@
  *
  * Usage:
  *   php ianseo_backup.php export [--force] [--quiet-unchanged] [--no-archive] [--reason=LABEL]
- *   php ianseo_backup.php import [--force] [--quiet-unchanged]
+ *   php ianseo_backup.php import [--force] [--quiet-unchanged] [--file=NAME.ianseo]
  *   php ianseo_backup.php status
  */
 
@@ -26,7 +26,10 @@ $flags = [
     'force' => false,
     'quiet-unchanged' => false,
     'no-archive' => false,
+    'json' => false,
     'reason' => '',
+    'file' => '',
+    'code' => '',
 ];
 
 for ($i = 2; $i < $argc; $i++) {
@@ -37,8 +40,14 @@ for ($i = 2; $i < $argc; $i++) {
         $flags['quiet-unchanged'] = true;
     } elseif ($arg === '--no-archive') {
         $flags['no-archive'] = true;
+    } elseif ($arg === '--json') {
+        $flags['json'] = true;
     } elseif (str_starts_with($arg, '--reason=')) {
         $flags['reason'] = preg_replace('/[^A-Za-z0-9_-]/', '', substr($arg, 9)) ?? '';
+    } elseif (str_starts_with($arg, '--file=')) {
+        $flags['file'] = basename(substr($arg, 7));
+    } elseif (str_starts_with($arg, '--code=')) {
+        $flags['code'] = trim(substr($arg, 7));
     } else {
         fwrite(STDERR, gmdate('Y-m-d\TH:i:s\Z') . " [ERROR] ianseo_backup: unknown option: {$arg}\n");
         exit(2);
@@ -46,7 +55,7 @@ for ($i = 2; $i < $argc; $i++) {
 }
 
 if (!in_array($command, ['export', 'import', 'status'], true)) {
-    fwrite(STDERR, "Usage: ianseo-backup <export|import|status> [--force] [--quiet-unchanged] [--no-archive] [--reason=LABEL]\n");
+    fwrite(STDERR, "Usage: ianseo-backup <export|import|status> [--force] [--quiet-unchanged] [--no-archive] [--json] [--reason=LABEL] [--file=NAME.ianseo] [--code=CODE]\n");
     exit(2);
 }
 
@@ -54,7 +63,7 @@ $installDir   = rtrim(getenv('IANSEO_INSTALL_DIR') ?: '/var/www/html/ianseo', '/
 $backupRoot   = rtrim(getenv('IANSEO_BACKUP_ROOT') ?: '/backups', '/');
 $withPictures = (getenv('IANSEO_BACKUP_PICTURES') !== '0');
 $keepHistory  = max(0, (int) (getenv('IANSEO_BACKUP_KEEP') !== false ? getenv('IANSEO_BACKUP_KEEP') : 10));
-$allowOverwrite = (getenv('IANSEO_IMPORT_OVERWRITE') !== '0');
+$allowOverwrite = (getenv('IANSEO_IMPORT_OVERWRITE') === '1');
 $memoryLimit  = getenv('IANSEO_BACKUP_MEMORY_LIMIT') ?: '512M';
 
 // Configure PHP runtime before bootstrapping Ianseo (which calls session_start())
@@ -226,13 +235,18 @@ function inspect_ianseo_file(string $filePath): array
     if ($size === false || $size <= 0) {
         return ['ok' => false, 'error' => 'file is empty'];
     }
+    $maxCompressedBytes = 128 * 1024 * 1024;
+    if ($size > $maxCompressedBytes) {
+        return ['ok' => false, 'error' => 'archive exceeds 128 MB safety limit'];
+    }
     $compressed = @file_get_contents($filePath);
     if ($compressed === false) {
         return ['ok' => false, 'error' => 'failed to read file'];
     }
-    $raw = @gzuncompress($compressed);
+    $maxUncompressedBytes = 256 * 1024 * 1024;
+    $raw = @gzuncompress($compressed, $maxUncompressedBytes);
     if ($raw === false || $raw === '') {
-        return ['ok' => false, 'error' => 'invalid or corrupted gzip stream'];
+        return ['ok' => false, 'error' => 'invalid, corrupted, or oversized gzip stream'];
     }
     // Ianseo's export_tournament() stores RecAreas rows as stdClass objects
     $gara = @unserialize($raw, ['allowed_classes' => ['stdClass']]);
@@ -363,12 +377,81 @@ function fetch_db_competitions(): array
     return $list;
 }
 
+/**
+ * Compute a lightweight, schema-agnostic SHA-256 fingerprint of all MySQL tables
+ * using `CHECKSUM TABLE`. Used to fast-path `status` when nothing changed in DB
+ * since the last export/import, avoiding full `export_tournament()` serialization
+ * of archer photos on every UI refresh.
+ */
+function compute_db_tables_checksum(bool $refresh = false): string
+{
+    static $cached = null;
+    if (!$refresh && $cached !== null) {
+        return $cached;
+    }
+    try {
+        $tables = [];
+        $q = @safe_r_sql(
+            "SELECT TABLE_NAME AS table_name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'"
+        );
+        if (!$q) {
+            $cached = '';
+            return $cached;
+        }
+        while ($row = @safe_fetch($q)) {
+            $name = isset($row->table_name) ? (string) $row->table_name : '';
+            if ($name !== '' && preg_match('/^[A-Za-z0-9_]+$/', $name)) {
+                $tables[] = '`' . $name . '`';
+            }
+        }
+        if (count($tables) === 0) {
+            $cached = '';
+            return $cached;
+        }
+        sort($tables, SORT_STRING);
+        $cq = @safe_r_sql('CHECKSUM TABLE ' . implode(', ', $tables));
+        if (!$cq) {
+            $cached = '';
+            return $cached;
+        }
+        $parts = [];
+        while ($r = @safe_fetch($cq)) {
+            $tbl = (string) ($r->Table ?? '');
+            $chk = $r->Checksum ?? null;
+            if ($tbl === '' || $chk === null || $chk === '') {
+                // Never treat a NULL/missing table checksum as stable; fall back to exact export_tournament()
+                $cached = '';
+                return $cached;
+            }
+            $parts[] = $tbl . '=' . (string) $chk;
+        }
+        if (count($parts) !== count($tables)) {
+            $cached = '';
+            return $cached;
+        }
+        sort($parts, SORT_STRING);
+        $cached = hash('sha256', implode("\n", $parts));
+        return $cached;
+    } catch (Throwable $e) {
+        $cached = '';
+        return $cached;
+    }
+}
+
 // ------------------------------------------------------------
 //  Command: export
 // ------------------------------------------------------------
 if ($command === 'export') {
     $state = load_state($statePath);
     $dbComps = fetch_db_competitions();
+    $targetCode = $flags['code'];
+    if ($targetCode !== '') {
+        if (!isset($dbComps[$targetCode])) {
+            log_msg('ERROR', "competition '{$targetCode}' not found in MySQL database");
+            exit(1);
+        }
+        $dbComps = [$targetCode => $dbComps[$targetCode]];
+    }
 
     $exported = 0;
     $unchanged = 0;
@@ -449,6 +532,7 @@ if ($command === 'export') {
                 'file' => $canonicalName,
                 'file_sha256' => $fileSha,
                 'data_sha256' => $dataSha,
+                'db_tables_checksum' => compute_db_tables_checksum(),
                 'with_pictures' => $withPictures,
                 'updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
                 'last_action' => $reason !== '' ? "export:{$reason}" : 'export',
@@ -466,7 +550,7 @@ if ($command === 'export') {
     }
 
     // Archive competitions that were tracked previously but deleted from Ianseo
-    if (!$flags['no-archive']) {
+    if (!$flags['no-archive'] && $targetCode === '') {
         foreach (array_keys($state['competitions']) as $rawTrackedCode) {
             $trackedCode = (string) $rawTrackedCode;
             if (isset($dbComps[$trackedCode])) {
@@ -475,6 +559,15 @@ if ($command === 'export') {
             $tracked = $state['competitions'][$trackedCode];
             $trackedFile = $compDir . '/' . (string) ($tracked['file'] ?? canonical_filename($trackedCode));
             if (is_file($trackedFile)) {
+                // Never archive a file that was externally modified on disk since last sync
+                $diskSha = hash_file('sha256', $trackedFile);
+                if ($diskSha !== false && ($tracked['file_sha256'] ?? '') !== '' && $diskSha !== $tracked['file_sha256']) {
+                    log_msg(
+                        'WARN',
+                        "preserving externally modified backup '{$trackedCode}' (not archiving despite absence in DB)"
+                    );
+                    continue;
+                }
                 $safeBase = safe_code_base($trackedCode);
                 $archiveName = $safeBase . '_deleted_' . gmdate('Ymd-His') . '.ianseo';
                 $archivePath = $archivedDir . '/' . $archiveName;
@@ -513,8 +606,28 @@ if ($command === 'import') {
     $dbComps = fetch_db_competitions();
     $currentDbVersion = trim((string) GetParameter('DBUpdate'));
 
-    $files = glob($compDir . '/*.ianseo') ?: [];
-    sort($files, SORT_STRING);
+    if ($flags['file'] !== '') {
+        $targetName = $flags['file'];
+        if (
+            $targetName === '.'
+            || $targetName === '..'
+            || str_contains($targetName, '/')
+            || str_contains($targetName, '\\')
+            || !str_ends_with(strtolower($targetName), '.ianseo')
+        ) {
+            log_msg('ERROR', "invalid --file target '{$targetName}'");
+            exit(2);
+        }
+        $targetPath = $compDir . '/' . $targetName;
+        if (!is_file($targetPath)) {
+            log_msg('ERROR', "requested archive not found: {$targetPath}");
+            exit(1);
+        }
+        $files = [$targetPath];
+    } else {
+        $files = glob($compDir . '/*.ianseo') ?: [];
+        sort($files, SORT_STRING);
+    }
 
     if (count($files) === 0) {
         if (!$flags['quiet-unchanged']) {
@@ -528,6 +641,7 @@ if ($command === 'import') {
     $skipped = 0;
     $errors = 0;
     $stateDirty = false;
+    $importedCodes = [];
 
     // Inspect all .ianseo files first and resolve any duplicate ToCode deterministically
     /** @var array<string, array{path:string,mtime:int,to_code:string,to_name:string,to_db_version:string}> $candidates */
@@ -588,7 +702,17 @@ if ($command === 'import') {
                 continue;
             }
 
-            // Exists in DB, file changed (or untracked), and overwrite explicitly disabled
+            // Never silently overwrite an existing DB competition when sync state is missing/corrupted
+            if ($existsInDb && !$flags['force'] && !is_array($prev)) {
+                log_msg(
+                    'WARN',
+                    "competition '{$toCode}' already exists in DB with no sync state (.sync_state.json missing or corrupted) — preserving DB version; use --force to overwrite from '{$fileName}'"
+                );
+                $skipped++;
+                continue;
+            }
+
+            // Exists in DB, file changed, and overwrite explicitly disabled
             if ($existsInDb && !$allowOverwrite && !$flags['force']) {
                 log_msg('WARN', "competition '{$toCode}' already exists in DB and IANSEO_IMPORT_OVERWRITE=0 — skipping modified '{$fileName}'");
                 $skipped++;
@@ -605,8 +729,10 @@ if ($command === 'import') {
                 continue;
             }
 
-            // Safety net: snapshot existing DB competition to history/ before replacing it
+            // Mandatory safety net: snapshot existing DB competition to history/ before replacing it.
+            // Abort overwrite if the pre-import snapshot cannot be safely persisted.
             if ($existsInDb) {
+                $snapshotOk = false;
                 $existingGara = export_tournament($dbComps[$toCode]['id'], $withPictures);
                 if (is_array($existingGara) && !empty($existingGara['Tournament'])) {
                     $snapCompressed = gzcompress(serialize($existingGara), 9);
@@ -615,12 +741,21 @@ if ($command === 'import') {
                         $snapName = $safeBase . '_' . gmdate('Ymd-His') . '_pre-import.ianseo';
                         $snapPath = $historyDir . '/' . $snapName;
                         if (atomic_write($snapPath, $snapCompressed)) {
+                            $snapshotOk = true;
                             log_msg('INFO', "saved pre-import snapshot of existing '{$toCode}' -> history/{$snapName}");
                             if ($keepHistory > 0) {
                                 prune_history($historyDir, $safeBase, $keepHistory);
                             }
                         }
                     }
+                }
+                if (!$snapshotOk) {
+                    log_msg(
+                        'ERROR',
+                        "pre-import safety snapshot failed for existing competition '{$toCode}' — aborting overwrite from '{$fileName}' to prevent data loss"
+                    );
+                    $errors++;
+                    continue;
                 }
             }
 
@@ -641,10 +776,12 @@ if ($command === 'import') {
                 'file' => $fileName,
                 'file_sha256' => $fileSha,
                 'data_sha256' => $postDataSha,
+                'db_tables_checksum' => '',
                 'with_pictures' => $withPictures,
                 'updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
                 'last_action' => $existsInDb ? 'reimport' : 'import',
             ];
+            $importedCodes[] = $toCode;
             $stateDirty = true;
 
             if ($existsInDb) {
@@ -661,6 +798,14 @@ if ($command === 'import') {
     }
 
     if ($stateDirty) {
+        if (count($importedCodes) > 0) {
+            $postImportChecksum = compute_db_tables_checksum(true);
+            foreach ($importedCodes as $importedCode) {
+                if (isset($state['competitions'][$importedCode])) {
+                    $state['competitions'][$importedCode]['db_tables_checksum'] = $postImportChecksum;
+                }
+            }
+        }
         if (!save_state($statePath, $state)) {
             $errors++;
         }
@@ -698,21 +843,8 @@ foreach ($compFiles as $fp) {
 $allCodes = array_unique(array_map('strval', array_merge(array_keys($dbComps), array_keys($fileByCode))));
 sort($allCodes, SORT_STRING);
 
-echo "Ianseo Competition Backup Status\n";
-echo "================================\n";
-echo "Backup root : {$backupRoot}\n";
-echo 'Pictures    : ' . ($withPictures ? 'enabled' : 'disabled') . "\n";
-echo "History keep: {$keepHistory} per competition (" . count($histFiles) . " file(s) stored)\n";
-echo 'Archived    : ' . count($archFiles) . " file(s)\n";
-echo 'Overwrite   : ' . ($allowOverwrite ? 'enabled (with pre-import snapshot)' : 'disabled') . "\n\n";
-
-if (count($allCodes) === 0) {
-    echo "No competitions in database or backups.\n";
-    exit(0);
-}
-
-printf("%-20s %-18s %-28s %s\n", 'CODE', 'STATE', 'BACKUP FILE', 'SIZE');
-printf("%-20s %-18s %-28s %s\n", str_repeat('-', 20), str_repeat('-', 18), str_repeat('-', 28), str_repeat('-', 10));
+$curDbChecksum = count($dbComps) > 0 ? compute_db_tables_checksum() : '';
+$rows = [];
 
 foreach ($allCodes as $rawCode) {
     $code = (string) $rawCode;
@@ -728,6 +860,13 @@ foreach ($allCodes as $rawCode) {
         $fileChanged = !is_array($prev) || (($prev['file_sha256'] ?? '') !== $fileByCode[$code]['sha256']);
         if ($fileChanged) {
             $status = 'file-modified';
+        } elseif (
+            $curDbChecksum !== ''
+            && (($prev['db_tables_checksum'] ?? '') === $curDbChecksum)
+            && (($prev['with_pictures'] ?? null) === $withPictures)
+        ) {
+            // Fast path: no table in MySQL changed since last export/import -> skip full export_tournament()
+            $status = 'in-sync';
         } else {
             $gara = export_tournament($dbComps[$code]['id'], $withPictures);
             $curDataSha = is_array($gara) ? hash('sha256', serialize($gara)) : '';
@@ -736,8 +875,52 @@ foreach ($allCodes as $rawCode) {
     }
 
     $fname = $hasFile ? $fileByCode[$code]['file'] : '-';
+    $fsizeBytes = $hasFile ? (int) $fileByCode[$code]['size'] : null;
     $fsize = $hasFile ? sprintf('%.1f KB', $fileByCode[$code]['size'] / 1024) : '-';
-    printf("%-20s %-18s %-28s %s\n", $code, $status, $fname, $fsize);
+    $rows[] = [
+        'code' => $code,
+        'state' => $status,
+        'fileName' => $fname,
+        'sizeDisplay' => $fsize,
+        'sizeBytes' => $fsizeBytes,
+    ];
+}
+
+if ($flags['json']) {
+    $jsonOut = json_encode(
+        [
+            'backupRoot' => $backupRoot,
+            'picturesEnabled' => $withPictures,
+            'historyKeep' => $keepHistory,
+            'historyCount' => count($histFiles),
+            'archivedCount' => count($archFiles),
+            'overwriteEnabled' => $allowOverwrite,
+            'competitions' => $rows,
+        ],
+        JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+    );
+    echo ($jsonOut !== false ? $jsonOut : '{}') . "\n";
+    exit(0);
+}
+
+echo "Ianseo Competition Backup Status\n";
+echo "================================\n";
+echo "Backup root : {$backupRoot}\n";
+echo 'Pictures    : ' . ($withPictures ? 'enabled' : 'disabled') . "\n";
+echo "History keep: {$keepHistory} per competition (" . count($histFiles) . " file(s) stored)\n";
+echo 'Archived    : ' . count($archFiles) . " file(s)\n";
+echo 'Overwrite   : ' . ($allowOverwrite ? 'enabled (with pre-import snapshot)' : 'disabled') . "\n\n";
+
+if (count($rows) === 0) {
+    echo "No competitions in database or backups.\n";
+    exit(0);
+}
+
+printf("%-20s %-18s %-28s %s\n", 'CODE', 'STATE', 'BACKUP FILE', 'SIZE');
+printf("%-20s %-18s %-28s %s\n", str_repeat('-', 20), str_repeat('-', 18), str_repeat('-', 28), str_repeat('-', 10));
+
+foreach ($rows as $row) {
+    printf("%-20s %-18s %-28s %s\n", $row['code'], $row['state'], $row['fileName'], $row['sizeDisplay']);
 }
 
 exit(0);

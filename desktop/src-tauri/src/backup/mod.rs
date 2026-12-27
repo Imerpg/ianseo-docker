@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::workspace::resolve_backup_dir;
@@ -48,9 +49,23 @@ pub struct BackupOverview {
     pub notice: Option<String>,
 }
 
+/// Parse structured JSON stdout from `ianseo-backup status --json`.
+/// Safely handles competition codes or filenames containing whitespace.
+pub fn parse_ianseo_backup_status_json(raw: &str) -> Option<BackupStatusSummary> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    serde_json::from_str::<BackupStatusSummary>(trimmed).ok()
+}
+
 /// Parse the stdout of `docker compose exec -T web ianseo-backup status` produced by
-/// `web/ianseo_backup.php`.
+/// `web/ianseo_backup.php` (legacy tabular fallback when `--json` is unavailable).
 pub fn parse_ianseo_backup_status(raw: &str) -> BackupStatusSummary {
+    if let Some(parsed) = parse_ianseo_backup_status_json(raw) {
+        return parsed;
+    }
+
     let mut summary = BackupStatusSummary::default();
     let mut in_table = false;
 
@@ -160,6 +175,29 @@ fn scan_directory_files(dir: &Path, category: &str, ext: &str) -> Vec<LocalBacku
     files
 }
 
+fn scan_archived_files(archived_dir: &Path) -> Vec<LocalBackupFile> {
+    let mut files = scan_directory_files(archived_dir, "archived", "ianseo");
+    let Ok(entries) = fs::read_dir(archived_dir) else {
+        return files;
+    };
+    for entry in entries.flatten() {
+        let sub = entry.path();
+        if !sub.is_dir() {
+            continue;
+        }
+        let sub_name = entry.file_name().to_string_lossy().to_string();
+        if !sub_name.starts_with("reset_") && !sub_name.starts_with("pre-sql-restore_") {
+            continue;
+        }
+        for mut nested in scan_directory_files(&sub, "archived", "ianseo") {
+            nested.file_name = format!("{sub_name}/{}", nested.file_name);
+            files.push(nested);
+        }
+    }
+    files.sort_by(|a, b| b.modified_at.cmp(&a.modified_at).then(a.file_name.cmp(&b.file_name)));
+    files
+}
+
 /// Inspect the host backup directory (`competitions/`, `history/`, `archived/`, and `.sql` files).
 pub fn scan_local_backups(
     workspace_dir: &Path,
@@ -170,7 +208,7 @@ pub fn scan_local_backups(
     let root = resolve_backup_dir(workspace_dir);
     let competitions = scan_directory_files(&root.join("competitions"), "competitions", "ianseo");
     let history = scan_directory_files(&root.join("history"), "history", "ianseo");
-    let archived = scan_directory_files(&root.join("archived"), "archived", "ianseo");
+    let archived = scan_archived_files(&root.join("archived"));
     let sql_backups = scan_directory_files(&root, "sql", "sql");
 
     BackupOverview {
@@ -197,6 +235,26 @@ fn validate_safe_file_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_restore_relative_path(category: &str, rel_name: &str) -> Result<(PathBuf, String), String> {
+    if category == "archived" && rel_name.contains('/') {
+        let parts: Vec<&str> = rel_name.split('/').collect();
+        if parts.len() != 2 {
+            return Err("Chemin d'archive invalide.".to_string());
+        }
+        let sub = parts[0];
+        let base = parts[1];
+        if (!sub.starts_with("reset_") && !sub.starts_with("pre-sql-restore_"))
+            || validate_safe_file_name(sub).is_err()
+            || validate_safe_file_name(base).is_err()
+        {
+            return Err("Chemin d'archive invalide.".to_string());
+        }
+        return Ok((PathBuf::from(sub).join(base), base.to_string()));
+    }
+    validate_safe_file_name(rel_name)?;
+    Ok((PathBuf::from(rel_name), rel_name.to_string()))
+}
+
 /// Verify that a file looks like a valid `.ianseo` archive (PHP `gzcompress()` uses zlib header).
 pub fn validate_ianseo_archive(path: &Path) -> Result<(), String> {
     if !path.is_file() {
@@ -210,13 +268,17 @@ pub fn validate_ianseo_archive(path: &Path) -> Result<(), String> {
     if !has_ext {
         return Err("Veuillez sélectionner un fichier au format .ianseo.".to_string());
     }
-    let bytes = fs::read(path).map_err(|e| format!("Impossible de lire le fichier .ianseo : {e}"))?;
-    if bytes.len() < 4 {
+    let file = File::open(path).map_err(|e| format!("Impossible de lire le fichier .ianseo : {e}"))?;
+    let mut header = Vec::with_capacity(4);
+    file.take(4)
+        .read_to_end(&mut header)
+        .map_err(|e| format!("Impossible de lire le fichier .ianseo : {e}"))?;
+    if header.len() < 4 {
         return Err("Le fichier .ianseo est vide ou incomplet.".to_string());
     }
     // PHP gzcompress() outputs a standard zlib header (CMF=0x78, FLG check: (cmf*256+flg)%31 == 0).
-    let cmf = bytes[0];
-    let flg = bytes[1];
+    let cmf = header[0];
+    let flg = header[1];
     let valid_zlib = cmf == 0x78 && (((cmf as u16) * 256 + (flg as u16)) % 31 == 0);
     if !valid_zlib {
         return Err(
@@ -280,7 +342,7 @@ pub fn restored_competition_filename(snapshot_name: &str) -> String {
     format!("{base}.ianseo")
 }
 
-/// Restore a file from `history/` or `archived/` into `competitions/`.
+/// Restore a file from `history/` or `archived/` (including `archived/reset_*/*`) into `competitions/`.
 pub fn restore_local_backup_file(
     workspace_dir: &Path,
     category: &str,
@@ -289,26 +351,28 @@ pub fn restore_local_backup_file(
     if category != "history" && category != "archived" {
         return Err("Catégorie de sauvegarde non reconnue (history ou archived attendu).".to_string());
     }
-    validate_safe_file_name(file_name)?;
+    let (rel_path, base_name) = validate_restore_relative_path(category, file_name)?;
 
     let root = resolve_backup_dir(workspace_dir);
-    let src = root.join(category).join(file_name);
+    let src = root.join(category).join(rel_path);
     validate_ianseo_archive(&src)?;
 
     let comp_dir = root.join("competitions");
     fs::create_dir_all(&comp_dir)
         .map_err(|e| format!("Impossible de préparer backups/competitions : {e}"))?;
 
-    let target_name = restored_competition_filename(file_name);
+    let target_name = restored_competition_filename(&base_name);
     let dst = comp_dir.join(target_name);
     fs::copy(&src, &dst)
         .map_err(|e| format!("Impossible de restaurer la sauvegarde {file_name} : {e}"))?;
     Ok(dst)
 }
 
-/// Move active competition backups and `.sync_state.json` into `backups/archived/reset_<ts>/`
-/// so a full reset yields a clean empty Ianseo without irreversibly destroying user data.
-pub fn archive_active_competitions_for_reset(workspace_dir: &Path) -> Result<Option<PathBuf>, String> {
+/// Move active competition backups and `.sync_state.json` into `backups/archived/<prefix>_<ts>/`.
+pub fn archive_active_competitions_with_prefix(
+    workspace_dir: &Path,
+    prefix: &str,
+) -> Result<Option<PathBuf>, String> {
     let root = resolve_backup_dir(workspace_dir);
     let comp_dir = root.join("competitions");
     let state_file = root.join(".sync_state.json");
@@ -336,9 +400,9 @@ pub fn archive_active_competitions_for_reset(workspace_dir: &Path) -> Result<Opt
 
     let archive_dir = root
         .join("archived")
-        .join(format!("reset_{}", Utc::now().format("%Y%m%d-%H%M%S")));
+        .join(format!("{prefix}_{}", Utc::now().format("%Y%m%d-%H%M%S")));
     fs::create_dir_all(&archive_dir)
-        .map_err(|e| format!("Impossible de créer le dossier d'archive de réinitialisation : {e}"))?;
+        .map_err(|e| format!("Impossible de créer le dossier d'archive : {e}"))?;
 
     for file in comp_files {
         if let Some(name) = file.file_name() {
@@ -359,7 +423,54 @@ pub fn archive_active_competitions_for_reset(workspace_dir: &Path) -> Result<Opt
     Ok(Some(archive_dir))
 }
 
-/// Basic validation before piping a `.sql` file into `mysql`.
+/// Move active competition backups and `.sync_state.json` into `backups/archived/reset_<ts>/`
+/// so a full reset yields a clean empty Ianseo without irreversibly destroying user data.
+pub fn archive_active_competitions_for_reset(workspace_dir: &Path) -> Result<Option<PathBuf>, String> {
+    archive_active_competitions_with_prefix(workspace_dir, "reset")
+}
+
+/// RGPD end-of-season cleanup: remove archived competitions, history snapshots, and old
+/// auto-created `pre-reset-*.sql` / `pre-restore-*.sql` dumps without touching active `competitions/`.
+pub fn purge_archived_and_safety_dumps(workspace_dir: &Path) -> Result<usize, String> {
+    let root = resolve_backup_dir(workspace_dir);
+    let mut removed = 0usize;
+
+    for dir_name in ["archived", "history"] {
+        let dir = root.join(dir_name);
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    if fs::remove_file(&p).is_ok() {
+                        removed += 1;
+                    }
+                } else if p.is_dir() && fs::remove_dir_all(&p).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if (name.starts_with("pre-reset-") || name.starts_with("pre-restore-"))
+                && name.ends_with(".sql")
+                && fs::remove_file(&p).is_ok()
+            {
+                removed += 1;
+            }
+        }
+    }
+
+    Ok(removed)
+}
+
+/// Basic validation before piping a `.sql` file into `mysql` (reads at most 4 KiB).
 pub fn validate_sql_restore_file(path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Err("Le fichier de sauvegarde SQL est introuvable.".to_string());
@@ -369,9 +480,12 @@ pub fn validate_sql_restore_file(path: &Path) -> Result<(), String> {
     if meta.len() == 0 {
         return Err("Le fichier SQL sélectionné est vide.".to_string());
     }
-    let raw = fs::read(path).map_err(|e| format!("Impossible de lire le fichier SQL : {e}"))?;
-    let sample_len = raw.len().min(4096);
-    let sample = String::from_utf8_lossy(&raw[..sample_len]).to_ascii_uppercase();
+    let file = File::open(path).map_err(|e| format!("Impossible de lire le fichier SQL : {e}"))?;
+    let mut buf = Vec::with_capacity(4096);
+    file.take(4096)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Impossible de lire le fichier SQL : {e}"))?;
+    let sample = String::from_utf8_lossy(&buf).to_ascii_uppercase();
     let looks_sql = sample.contains("MYSQL")
         || sample.contains("CREATE TABLE")
         || sample.contains("INSERT INTO")
@@ -427,6 +541,34 @@ NEWCOMP              pending-import     NEWCOMP.ianseo               15.2 KB
         assert_eq!(parsed.competitions[0].state, "in-sync");
         assert_eq!(parsed.competitions[1].size_display, "128.0 KB");
         assert_eq!(parsed.competitions[2].state, "pending-import");
+    }
+
+    #[test]
+    fn parses_ianseo_backup_status_json_with_spaces() {
+        let sample = r#"{
+            "picturesEnabled": true,
+            "historyKeep": 10,
+            "historyCount": 3,
+            "archivedCount": 1,
+            "overwriteEnabled": false,
+            "competitions": [
+                {
+                    "code": "CLUB 2026",
+                    "state": "in-sync",
+                    "fileName": "CLUB 2026.ianseo",
+                    "sizeDisplay": "42.5 KB"
+                }
+            ]
+        }"#;
+        let parsed = parse_ianseo_backup_status_json(sample).expect("valid JSON status");
+        assert_eq!(parsed.pictures_enabled, Some(true));
+        assert_eq!(parsed.history_keep, Some(10));
+        assert_eq!(parsed.history_count, Some(3));
+        assert_eq!(parsed.archived_count, Some(1));
+        assert_eq!(parsed.overwrite_enabled, Some(false));
+        assert_eq!(parsed.competitions.len(), 1);
+        assert_eq!(parsed.competitions[0].code, "CLUB 2026");
+        assert_eq!(parsed.competitions[0].file_name, "CLUB 2026.ianseo");
     }
 
     #[test]
@@ -487,6 +629,42 @@ NEWCOMP              pending-import     NEWCOMP.ianseo               15.2 KB
             .expect("archive dir created");
         assert!(archived_dir.join("CLUB2026.ianseo").is_file());
         assert!(!tmp.path().join("backups/competitions/CLUB2026.ianseo").exists());
+    }
+
+    #[test]
+    fn purge_removes_history_archived_and_safety_dumps_while_preserving_competitions() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("backups");
+        fs::create_dir_all(root.join("competitions")).unwrap();
+        fs::create_dir_all(root.join("history")).unwrap();
+        fs::create_dir_all(root.join("archived/reset_20260101-120000")).unwrap();
+
+        fs::write(root.join("competitions/ACTIVE.ianseo"), fake_zlib_ianseo_bytes()).unwrap();
+        fs::write(
+            root.join("history/ACTIVE_20260101-100000_auto.ianseo"),
+            fake_zlib_ianseo_bytes(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("archived/OLD_deleted_20260101-110000.ianseo"),
+            fake_zlib_ianseo_bytes(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("archived/reset_20260101-120000/OLD2.ianseo"),
+            fake_zlib_ianseo_bytes(),
+        )
+        .unwrap();
+        fs::write(root.join("pre-reset-20260101-120000.sql"), "CREATE TABLE t (id INT);").unwrap();
+        fs::write(root.join("manual-keep.sql"), "CREATE TABLE t (id INT);").unwrap();
+
+        let removed = purge_archived_and_safety_dumps(tmp.path()).unwrap();
+        assert_eq!(removed, 4);
+        assert!(root.join("competitions/ACTIVE.ianseo").is_file());
+        assert!(root.join("manual-keep.sql").is_file());
+        assert!(fs::read_dir(root.join("history")).unwrap().next().is_none());
+        assert!(fs::read_dir(root.join("archived")).unwrap().next().is_none());
+        assert!(!root.join("pre-reset-20260101-120000.sql").exists());
     }
 
     #[test]

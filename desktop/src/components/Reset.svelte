@@ -1,23 +1,24 @@
 <script lang="ts">
-  import { onMount } from "svelte";
-  import { onStackProgress, openLocalFolder, resetStack } from "../lib/api";
+  import { openLocalFolder, resetStack } from "../lib/api";
   import {
     normalizeAppError,
     type AppError,
     type DashboardSnapshot,
-    type ProgressEvent,
     type ResetMode,
-    type ResetOutcome,
   } from "../lib/types";
   import ErrorCard from "./ErrorCard.svelte";
+  import Icon from "./Icon.svelte";
+  import InfoTip from "./InfoTip.svelte";
+  import { pushToast } from "../lib/toasts.svelte";
 
   interface Props {
     snapshot: DashboardSnapshot;
+    embedded?: boolean;
     onResetComplete: (next: DashboardSnapshot) => void;
     onOpenLogs: () => void;
   }
 
-  let { snapshot, onResetComplete, onOpenLogs }: Props = $props();
+  let { snapshot, embedded = false, onResetComplete, onOpenLogs }: Props = $props();
 
   let mode = $state<ResetMode>("technical");
   let backupBefore = $state(true);
@@ -26,45 +27,56 @@
 
   let busy = $state(false);
   let error = $state<AppError | null>(null);
-  let outcome = $state<ResetOutcome | null>(null);
-  let progress = $state<ProgressEvent | null>(null);
-  let detailLines = $state<string[]>([]);
+
+  function normalizeConfirm(raw: string): string {
+    return raw
+      .trim()
+      .toUpperCase()
+      .replace(/[ÉÈÊË]/g, "E");
+  }
+
+  function handleModeKeydown(event: KeyboardEvent, currentIndex: number) {
+    let next: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      next = (currentIndex + 1) % 2;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      next = (currentIndex + 1) % 2;
+    } else if (event.key === "Home") {
+      next = 0;
+    } else if (event.key === "End") {
+      next = 1;
+    }
+    if (next === null) return;
+    event.preventDefault();
+    mode = next === 0 ? "technical" : "full";
+    const group = (event.currentTarget as HTMLElement | null)?.closest('[role="radiogroup"]');
+    const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)');
+    radios?.[next]?.focus();
+  }
 
   const isBusy = $derived(busy || snapshot.activeOperation !== null);
   const dockerUnavailable = $derived(snapshot.lifecycle === "dockerUnavailable");
-  const canConfirm = $derived(
-    acknowledged && confirmWord.trim() === "REINITIALISER" && !isBusy && !dockerUnavailable,
-  );
-
-  onMount(() => {
-    let unlisten: (() => void) | undefined;
-    onStackProgress((ev) => {
-      if (ev.operation === "reset") {
-        progress = ev;
-        if (ev.detailLine) {
-          detailLines = [...detailLines.slice(-149), ev.detailLine];
-        }
-      }
-    }).then((fn) => (unlisten = fn));
-
-    return () => {
-      unlisten?.();
-    };
-  });
+  const wordValid = $derived(normalizeConfirm(confirmWord) === "REINITIALISER");
+  const canConfirm = $derived(acknowledged && wordValid && !isBusy && !dockerUnavailable);
 
   async function handleReset() {
     if (!canConfirm) return;
     busy = true;
     error = null;
-    outcome = null;
-    progress = null;
-    detailLines = [];
     try {
       const res = await resetStack(mode, backupBefore, confirmWord.trim());
-      outcome = res;
       acknowledged = false;
       confirmWord = "";
       onResetComplete(res.snapshot);
+      const archivedDir = res.archivedCompetitionsDir;
+      pushToast({
+        tone: "success",
+        title: "Réinitialisation terminée",
+        message: res.safetyBackupNote ?? "Le serveur neuf est prêt.",
+        actionLabel: archivedDir ? "Ouvrir les archives" : undefined,
+        onAction: archivedDir ? () => openLocalFolder(archivedDir) : undefined,
+        persistent: Boolean(archivedDir),
+      });
     } catch (e) {
       error = normalizeAppError(e);
     } finally {
@@ -73,138 +85,179 @@
   }
 </script>
 
-<div class="card">
-  <div style="margin-bottom: 16px;">
-    <h2 style="font-size: 1.35rem; color: #991b1b; margin-bottom: 4px;">
-      Réinitialisation du serveur Ianseo
-    </h2>
-    <p class="field__hint">
-      Utilisez cette page uniquement en cas de problème grave ou pour repartir sur un serveur neuf.
-      Une sauvegarde préalable est proposée et une double confirmation est obligatoire.
-    </p>
-  </div>
-
-  {#if outcome}
-    <div class="alert-success" style="margin-bottom: 16px;">
-      <strong>✓ Réinitialisation terminée avec succès.</strong>
-      {#if outcome.safetyBackupNote}
-        <div style="margin-top: 4px;">Sauvegarde de sécurité : {outcome.safetyBackupNote}.</div>
-      {/if}
-      {#if outcome.archivedCompetitionsDir}
-        <div style="margin-top: 4px;">
-          Vos anciennes compétitions ont été mises en sécurité dans :
-          <span class="mono">{outcome.archivedCompetitionsDir}</span>
-          <button
-            type="button"
-            class="btn-link"
-            onclick={() => openLocalFolder(outcome!.archivedCompetitionsDir!)}
-          >
-            Ouvrir le dossier →
-          </button>
-        </div>
-      {/if}
-    </div>
-  {/if}
-
-  {#if error}
-    <div style="margin-bottom: 16px;">
-      <ErrorCard {error} busy={isBusy} onOpenLogs={onOpenLogs} />
-    </div>
-  {/if}
-
-  {#if isBusy && progress}
-    <div class="progress-box" style="margin-bottom: 16px;">
-      <div class="progress-box__top">
-        <span>{progress.label}</span>
-        <span>{progress.percent} %</span>
-      </div>
-      <div class="progress-track">
-        <div class="progress-fill" style="width: {progress.percent}%;"></div>
-      </div>
-      {#if detailLines.length > 0}
-        <details class="tech-details" style="margin-top: 10px;">
-          <summary>Voir les détails techniques ({detailLines.length} lignes)</summary>
-          <pre>{detailLines.join("\n")}</pre>
-        </details>
-      {/if}
-    </div>
-  {/if}
-
-  <div class="field">
-    <span class="field__label">1. Choisissez le type de réinitialisation</span>
-    <div class="grid-2">
-      <button
-        type="button"
-        class={["choice-card", mode === "technical" && "choice-card--selected"]}
-        disabled={isBusy}
-        onclick={() => (mode = "technical")}
-      >
-        <span class="choice-card__title">Réinitialisation technique (garder mes compétitions)</span>
-        <span class="choice-card__desc">
-          Supprime et recrée les volumes Docker (<span class="mono">down -v</span>). Vos fichiers
-          <span class="mono">.ianseo</span> dans <span class="mono">backups/competitions/</span>
-          sont conservés et réimportés automatiquement au redémarrage.
-        </span>
-      </button>
-
-      <button
-        type="button"
-        class={["choice-card", mode === "full" && "choice-card--danger-selected"]}
-        disabled={isBusy}
-        onclick={() => (mode = "full")}
-      >
-        <span class="choice-card__title">Remise à zéro complète (installation vierge)</span>
-        <span class="choice-card__desc">
-          Recrée un serveur totalement vide. Par sécurité, les fichiers actifs de
-          <span class="mono">backups/competitions/</span> sont déplacés vers
-          <span class="mono">backups/archived/reset_…/</span> (jamais supprimés définitivement).
-        </span>
-      </button>
-    </div>
-  </div>
-
-  <div class="field">
-    <span class="field__label">2. Sauvegarde de sécurité recommandée</span>
-    <label class="checkbox-row">
-      <input type="checkbox" bind:checked={backupBefore} disabled={isBusy} />
-      <span>
-        Faire une sauvegarde complète avant de réinitialiser (export des compétitions
-        <span class="mono">.ianseo</span> + sauvegarde MySQL <span class="mono">pre-reset-*.sql</span>
-        dans <span class="mono">backups/</span>)
-      </span>
-    </label>
-  </div>
-
-  <section class="danger-zone">
-    <h3 style="color: #991b1b; margin-bottom: 10px;">3. Double confirmation obligatoire</h3>
-
-    <div class="field">
-      <label class="checkbox-row">
-        <input type="checkbox" bind:checked={acknowledged} disabled={isBusy} />
-        <span>
-          {#if mode === "technical"}
-            Je comprends que les volumes serveur et base de données vont être recréés à neuf (les
-            réglages globaux hors compétitions seront réinitialisés, mes compétitions sauvegardées
-            seront réimportées).
-          {:else}
-            Je comprends que le serveur va repartir complètement à zéro sans aucune compétition
-            active (les sauvegardes seront archivées dans <span class="mono">backups/archived/</span>).
-          {/if}
-        </span>
-      </label>
-    </div>
-
-    <div class="field" style="max-width: 380px;">
-      <label for="confirm-reset">
-        Saisissez exactement <strong class="mono">REINITIALISER</strong> pour confirmer :
-      </label>
-      <input
-        id="confirm-reset"
-        class="input mono"
-        placeholder="REINITIALISER"
-        disabled={isBusy}
-        bind:value={confirmWord}
+<!-- En-tête de page -->
+<section class="card card--danger">
+  <div class="page-head">
+    <div class="title-row">
+      <h1 style="font-size: 1.35rem; color: var(--danger-ink);">
+        {embedded ? "Réinitialisation" : "Réinitialisation du serveur"}
+      </h1>
+      <InfoTip
+        label="Aide : Réinitialisation"
+        text="Recrée un serveur neuf après sauvegarde préalable recommandée et double confirmation."
       />
+    </div>
+
+    <span class="status-dot-item status-dot-item--muted">
+      <span class={["status-dot", mode === "full" ? "status-dot--error" : "status-dot--busy"]}></span>
+      <span>{mode === "full" ? "Serveur vierge" : "Technique"}</span>
+    </span>
+  </div>
+</section>
+
+{#if error}
+  <div class="stack-gap">
+    <ErrorCard {error} busy={isBusy} onOpenLogs={onOpenLogs} />
+  </div>
+{/if}
+
+<!-- Carte 1 : Choix du mode & sauvegarde préalable -->
+<section class="card stack-gap">
+  <div class="card-head">
+    <div class="title-row">
+      <Icon name="sliders" size={17} />
+      <h2 style="font-size: 1.05rem;">Type de réinitialisation</h2>
+      <InfoTip
+        label="Aide : Type de réinitialisation"
+        text="Technique recrée uniquement les volumes Docker et réimporte vos compétitions. Complète déplace les compétitions actives dans backups/archived/reset_…/ pour repartir à vide."
+      />
+    </div>
+  </div>
+
+  <div class="grid-2" role="radiogroup" aria-label="Type de réinitialisation">
+    <button
+      type="button"
+      role="radio"
+      aria-checked={mode === "technical"}
+      tabindex={mode === "technical" ? 0 : -1}
+      class={[
+        "choice-card",
+        "choice-card--rich",
+        mode === "technical" && "choice-card--selected",
+      ]}
+      disabled={isBusy}
+      onclick={() => (mode = "technical")}
+      onkeydown={(e) => handleModeKeydown(e, 0)}
+    >
+      <div class="choice-card__top">
+        <div class="choice-card__lead">
+          <span class="choice-card__icon">
+            <Icon name="restart" size={17} />
+          </span>
+          <span class="choice-card__title">Technique (garder les compétitions)</span>
+        </div>
+        <span class="choice-card__check" aria-hidden="true">
+          <Icon name="check" size={12} />
+        </span>
+      </div>
+      <span class="choice-card__desc">
+        Recrée des volumes Docker neufs et réimporte automatiquement vos compétitions sauvegardées.
+      </span>
+    </button>
+
+    <button
+      type="button"
+      role="radio"
+      aria-checked={mode === "full"}
+      tabindex={mode === "full" ? 0 : -1}
+      class={[
+        "choice-card",
+        "choice-card--rich",
+        mode === "full" && "choice-card--danger-selected",
+      ]}
+      disabled={isBusy}
+      onclick={() => (mode = "full")}
+      onkeydown={(e) => handleModeKeydown(e, 1)}
+    >
+      <div class="choice-card__top">
+        <div class="choice-card__lead">
+          <span class="choice-card__icon">
+            <Icon name="trash" size={17} />
+          </span>
+          <span class="choice-card__title">Complète (serveur vierge)</span>
+        </div>
+        <span class="choice-card__check" aria-hidden="true">
+          <Icon name="check" size={12} />
+        </span>
+      </div>
+      <span class="choice-card__desc">
+        Archive les compétitions actives dans <span class="mono">backups/archived/</span> et remet
+        Ianseo totalement à vide.
+      </span>
+    </button>
+  </div>
+
+  <div class="pref-list" style="margin-top: 14px;">
+    <div class="pref-row">
+      <div class="pref-row__info">
+        <span class="pref-row__title">
+          <Icon name="shield" size={15} />
+          <span>Sauvegarde de sécurité préalable</span>
+        </span>
+        <span class="pref-row__desc">
+          Exporte les compétitions avant de continuer et annule automatiquement si la sauvegarde
+          échoue.
+        </span>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={backupBefore}
+        aria-label="Sauvegarder avant de réinitialiser"
+        class={["switch", backupBefore && "switch--on"]}
+        disabled={isBusy}
+        onclick={() => (backupBefore = !backupBefore)}
+      >
+        <span class="switch__thumb"></span>
+      </button>
+    </div>
+  </div>
+</section>
+
+<!-- Carte 2 : Confirmation sécurisée -->
+<section class="card card--danger stack-gap">
+  <div class="card-head">
+    <div class="title-row">
+      <Icon name="alert" size={17} />
+      <h2 style="font-size: 1.05rem; color: var(--danger-ink);">Confirmation requise</h2>
+    </div>
+  </div>
+
+  <label class="ack-box">
+    <input type="checkbox" bind:checked={acknowledged} disabled={isBusy} />
+    <span>
+      {#if mode === "technical"}
+        Je confirme vouloir recréer les volumes Docker (mes compétitions sauvegardées seront
+        réimportées automatiquement).
+      {:else}
+        Je confirme vouloir repartir sur un serveur vide (mes sauvegardes actives seront archivées
+        dans <span class="mono">backups/archived/</span>).
+      {/if}
+    </span>
+  </label>
+
+  <div
+    style="display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 14px;"
+  >
+    <div class="field" style="margin-bottom: 0; flex: 1; min-width: 220px;">
+      <label for="confirm-reset">
+        Saisissez <span class="mono">RÉINITIALISER</span> pour déverrouiller l’action
+      </label>
+      <div class="confirm-word-wrap">
+        <input
+          id="confirm-reset"
+          class="input mono"
+          autocomplete="off"
+          placeholder="RÉINITIALISER"
+          disabled={isBusy}
+          bind:value={confirmWord}
+        />
+        {#if wordValid}
+          <span class="confirm-word-wrap__status" aria-hidden="true">
+            <Icon name="check-circle" size={16} />
+          </span>
+        {/if}
+      </div>
     </div>
 
     <button
@@ -213,7 +266,8 @@
       disabled={!canConfirm}
       onclick={handleReset}
     >
-      {isBusy ? "Réinitialisation en cours…" : "Lancer la réinitialisation"}
+      <Icon name={mode === "full" ? "trash" : "restart"} size={15} />
+      <span>{isBusy ? "Réinitialisation…" : "Lancer la réinitialisation"}</span>
     </button>
-  </section>
-</div>
+  </div>
+</section>
