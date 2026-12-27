@@ -37,20 +37,20 @@ jobs:
           #   args: "--target x86_64-apple-darwin"
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
       - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Cache Rust build artifacts
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: desktop/src-tauri
 
@@ -70,9 +70,11 @@ jobs:
         working-directory: desktop
         run: npm ci
 
-      - name: Run frontend typecheck
+      - name: Run frontend typecheck and unit tests
         working-directory: desktop
-        run: npm run check
+        run: |
+          npm run check
+          npm run test
 
       - name: Configure updater artifacts flag when signing key is provided
         id: updater_cfg
@@ -101,7 +103,7 @@ jobs:
           fi
 
       - name: Build Tauri bundles & publish draft GitHub Release
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}

@@ -43,13 +43,25 @@
   </div>
 {/if}
 
-<!-- Carte 1 : Mode compétition hors-ligne avec toggle switch (« swipe ») -->
+<!-- En-tête de page -->
 <section class="card">
+  <div class="title-row">
+    <h1 style="font-size: 1.35rem;">Mise à jour</h1>
+    <InfoTip
+      label="Aide : Mise à jour"
+      text="Contrôlez si Ianseo reste figé hors-ligne le jour d’une compétition ou lancez une mise à jour officielle d’Ianseo à la demande."
+    />
+  </div>
+</section>
+
+<!-- Carte 1 : Mode compétition hors-ligne avec toggle switch (« swipe ») -->
+<section class="card stack-gap">
   <div class="switch-row">
     <div>
       <div class="title-row">
-        <h1 style="font-size: 1.25rem;">Mode compétition hors-ligne</h1>
+        <h2 style="font-size: 1.15rem;">Mode compétition hors-ligne</h2>
         <InfoTip
+          label="Aide : Mode compétition hors-ligne"
           text="Recommandé le jour d’une compétition : Ianseo démarre instantanément sans Internet et conserve exactement la version actuelle."
         />
       </div>

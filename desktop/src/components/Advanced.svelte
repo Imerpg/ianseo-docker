@@ -25,6 +25,7 @@
   import InfoTip from "./InfoTip.svelte";
   import Logs from "./Logs.svelte";
   import Reset from "./Reset.svelte";
+  import { formatSize } from "../lib/format";
 
   export type AdvancedSection = "server" | "sql" | "logs" | "system" | "reset";
 
@@ -127,12 +128,6 @@
   onMount(() => {
     refreshMeta();
   });
-
-  function formatSize(bytes: number): string {
-    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
-    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
-    return `${bytes} o`;
-  }
 
   async function runServerOp(action: () => Promise<DashboardSnapshot>, doneMsg: string) {
     busy = true;
@@ -540,6 +535,13 @@
       </label>
     </div>
 
+    <div class="field" style="margin-bottom: 8px;">
+      <label class="checkbox-row">
+        <input type="checkbox" bind:checked={sysDraft.ianseoUiOverlay} />
+        <span>Activer la surcouche visuelle Apache pour Ianseo (mode sombre et lisibilité)</span>
+      </label>
+    </div>
+
     <div class="field" style="margin-bottom: 0;">
       <label class="checkbox-row">
         <input type="checkbox" bind:checked={sysDraft.mysqlSslSkip} />
@@ -557,7 +559,7 @@
           error = null;
         }}
       >
-        Annuler
+        Annuler les modifications
       </button>
 
       <div class="actions-row">
@@ -567,7 +569,7 @@
           disabled={!sysDirty || isBusy}
           onclick={() => saveSystemParams(false)}
         >
-          Enregistrer
+          Enregistrer uniquement
         </button>
         <button
           type="button"

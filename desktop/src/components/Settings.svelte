@@ -6,20 +6,24 @@
     getCustomModulesCatalog,
     openExternalUrl,
     pickFolder,
+    revealDatabasePasswords,
     rotateDatabasePasswords,
     saveEnvSettings,
     setDockerLifecyclePrefs,
   } from "../lib/api";
   import {
+    MASKED_SECRET,
     normalizeAppError,
     type AppError,
     type CustomModuleInfo,
     type DashboardSnapshot,
     type EnvSettings,
+    type GeneratedPasswords,
     type PortCheckResult,
   } from "../lib/types";
   import ErrorCard from "./ErrorCard.svelte";
   import InfoTip from "./InfoTip.svelte";
+  import { pushToast } from "../lib/toasts.svelte";
 
   export type SettingsSection = "network" | "backups" | "modules" | "database";
 
@@ -51,6 +55,9 @@
   let confirmSwitchWs = $state(false);
 
   let showDbPasswords = $state(false);
+  let revealingPasswords = $state(false);
+  let revealedPasswords = $state<GeneratedPasswords | null>(null);
+  let copiedField = $state<"mysql" | "root" | null>(null);
   let showRotationPanel = $state(false);
   let newMysqlPassword = $state("");
   let newRootPassword = $state("");
@@ -120,6 +127,14 @@
     }
   });
 
+  // Clear revealed secrets when leaving the Database section
+  $effect(() => {
+    if (section !== "database" && (showDbPasswords || revealedPasswords)) {
+      showDbPasswords = false;
+      revealedPasswords = null;
+    }
+  });
+
   onMount(() => {
     getCustomModulesCatalog()
       .then((list) => (modulesCatalog = list))
@@ -128,6 +143,8 @@
 
   function revertDraft() {
     draft = { ...snapshot.settings };
+    showDbPasswords = false;
+    revealedPasswords = null;
     error = null;
     portCheck = null;
   }
@@ -146,13 +163,21 @@
       portCheck = null;
       return;
     }
-    portCheck = await checkPortAvailability(draft.webBindAddress, draft.webPort);
+    try {
+      portCheck = await checkPortAvailability(draft.webBindAddress, draft.webPort);
+    } catch (e) {
+      error = normalizeAppError(e);
+    }
   }
 
   async function browseBackupDir() {
-    const picked = await pickFolder("Choisir le dossier des sauvegardes de compétitions");
-    if (picked) {
-      draft.ianseoBackupDir = picked;
+    try {
+      const picked = await pickFolder("Choisir le dossier des sauvegardes de compétitions");
+      if (picked) {
+        draft.ianseoBackupDir = picked;
+      }
+    } catch (e) {
+      error = normalizeAppError(e);
     }
   }
 
@@ -163,6 +188,8 @@
       const next = await saveEnvSettings(draft, applyNow);
       draft = { ...next.settings };
       lastSnapshotJson = JSON.stringify(next.settings);
+      showDbPasswords = false;
+      revealedPasswords = null;
       onUpdated(next);
       onNotifyDone(
         applyNow && stackRunning
@@ -176,18 +203,95 @@
     }
   }
 
+  async function ensureRevealedPasswords(): Promise<GeneratedPasswords | null> {
+    if (revealedPasswords) return revealedPasswords;
+    revealingPasswords = true;
+    try {
+      const pwds = await revealDatabasePasswords();
+      revealedPasswords = pwds;
+      return pwds;
+    } catch (e) {
+      error = normalizeAppError(e);
+      return null;
+    } finally {
+      revealingPasswords = false;
+    }
+  }
+
+  async function toggleShowDbPasswords() {
+    if (showDbPasswords) {
+      showDbPasswords = false;
+      revealedPasswords = null;
+      return;
+    }
+    const needsReveal =
+      draft.mysqlPassword === MASKED_SECRET || draft.mysqlRootPassword === MASKED_SECRET;
+    if (needsReveal) {
+      const pwds = await ensureRevealedPasswords();
+      if (!pwds) return;
+      if (!dbLocked) {
+        if (draft.mysqlPassword === MASKED_SECRET) draft.mysqlPassword = pwds.mysqlPassword;
+        if (draft.mysqlRootPassword === MASKED_SECRET) {
+          draft.mysqlRootPassword = pwds.mysqlRootPassword;
+        }
+      }
+    }
+    showDbPasswords = true;
+  }
+
+  async function copyPasswordField(field: "mysql" | "root") {
+    let val = field === "mysql" ? draft.mysqlPassword : draft.mysqlRootPassword;
+    if (val === MASKED_SECRET) {
+      const pwds = await ensureRevealedPasswords();
+      if (!pwds) return;
+      val = field === "mysql" ? pwds.mysqlPassword : pwds.mysqlRootPassword;
+    }
+    try {
+      await navigator.clipboard.writeText(val);
+      copiedField = field;
+      setTimeout(() => {
+        if (copiedField === field) copiedField = null;
+      }, 2000);
+    } catch {
+      pushToast({
+        tone: "warning",
+        message: "Impossible de copier le mot de passe dans le presse-papiers.",
+      });
+    }
+  }
+
+  async function handleOpenReadme(url: string) {
+    try {
+      await openExternalUrl(url);
+    } catch (e) {
+      pushToast({
+        tone: "warning",
+        title: "Ouverture impossible",
+        message: normalizeAppError(e).message,
+      });
+    }
+  }
+
   async function openPasswordRotation() {
     error = null;
-    const generated = await generatePasswords();
-    newMysqlPassword = generated.mysqlPassword;
-    newRootPassword = generated.mysqlRootPassword;
-    showRotationPanel = true;
+    try {
+      const generated = await generatePasswords();
+      newMysqlPassword = generated.mysqlPassword;
+      newRootPassword = generated.mysqlRootPassword;
+      showRotationPanel = true;
+    } catch (e) {
+      error = normalizeAppError(e);
+    }
   }
 
   async function regenerateRotationPasswords() {
-    const generated = await generatePasswords();
-    newMysqlPassword = generated.mysqlPassword;
-    newRootPassword = generated.mysqlRootPassword;
+    try {
+      const generated = await generatePasswords();
+      newMysqlPassword = generated.mysqlPassword;
+      newRootPassword = generated.mysqlRootPassword;
+    } catch (e) {
+      error = normalizeAppError(e);
+    }
   }
 
   async function handleRotatePasswords() {
@@ -198,6 +302,8 @@
       draft = { ...next.settings };
       lastSnapshotJson = JSON.stringify(next.settings);
       showRotationPanel = false;
+      showDbPasswords = false;
+      revealedPasswords = null;
       newMysqlPassword = "";
       newRootPassword = "";
       onUpdated(next);
@@ -206,14 +312,6 @@
       error = normalizeAppError(e);
     } finally {
       busy = false;
-    }
-  }
-
-  async function copyText(val: string) {
-    try {
-      await navigator.clipboard.writeText(val);
-    } catch {
-      // Ignore clipboard failures
     }
   }
 
@@ -249,7 +347,7 @@
   >
     <div class="title-row">
       <h1 style="font-size: 1.35rem;">{sectionMeta.title}</h1>
-      <InfoTip text={sectionMeta.tip} />
+      <InfoTip label={`Aide : ${sectionMeta.title}`} text={sectionMeta.tip} />
     </div>
 
     {#if isDirty}
@@ -280,7 +378,10 @@
     <div class="field">
       <div class="title-row">
         <span class="field__label">Accès Wi-Fi et tablettes</span>
-        <InfoTip text="Choisissez si Ianseo est accessible depuis les tablettes d’arbitrage sur le même réseau Wi-Fi ou uniquement sur cet ordinateur." />
+        <InfoTip
+          label="Aide : Accès Wi-Fi et tablettes"
+          text="Choisissez si Ianseo est accessible depuis les tablettes d’arbitrage sur le même réseau Wi-Fi ou uniquement sur cet ordinateur."
+        />
       </div>
       <div class="grid-2">
         <button
@@ -303,12 +404,20 @@
           <span class="choice-card__desc">Privé, aucun accès depuis d’autres appareils.</span>
         </button>
       </div>
+      {#if draft.webBindAddress === "0.0.0.0"}
+        <span class="field__hint" style="margin-top: 4px;">
+          Astuce sécurité : utilisez ce mode uniquement sur le Wi-Fi privé du club ou un routeur dédié à la compétition (le trafic local est en HTTP).
+        </span>
+      {/if}
     </div>
 
     <div class="field" style="max-width: 320px;">
       <div class="title-row">
         <label for="settings-port">Port d’accès web</label>
-        <InfoTip text="Port utilisé dans l’adresse web (ex. 80 ou 8080). Changez-le uniquement si un autre programme l’occupe déjà." />
+        <InfoTip
+          label="Aide : Port d’accès web"
+          text="Port utilisé dans l’adresse web (ex. 80 ou 8080). Changez-le uniquement si un autre programme l’occupe déjà."
+        />
       </div>
       <div class="input-row">
         <input
@@ -585,7 +694,7 @@
               type="button"
               class="btn-link"
               style="white-space: nowrap; font-size: 0.82rem;"
-              onclick={() => openExternalUrl(mod.readmeUrl)}
+              onclick={() => handleOpenReadme(mod.readmeUrl)}
             >
               Aide
             </button>
@@ -610,19 +719,33 @@
       <div class="field">
         <label for="db-pass">Mot de passe applicatif</label>
         <div class="input-row">
-          <input
-            id="db-pass"
-            type={showDbPasswords ? "text" : "password"}
-            class="input mono"
-            disabled={dbLocked}
-            bind:value={draft.mysqlPassword}
-          />
+          {#if dbLocked}
+            <input
+              id="db-pass"
+              type={showDbPasswords ? "text" : "password"}
+              class="input mono"
+              autocomplete="off"
+              disabled
+              value={showDbPasswords && revealedPasswords
+                ? revealedPasswords.mysqlPassword
+                : "••••••••••••••••••••"}
+            />
+          {:else}
+            <input
+              id="db-pass"
+              type={showDbPasswords ? "text" : "password"}
+              class="input mono"
+              autocomplete="off"
+              bind:value={draft.mysqlPassword}
+            />
+          {/if}
           <button
             type="button"
             class="btn btn-secondary"
-            onclick={() => copyText(draft.mysqlPassword)}
+            disabled={revealingPasswords}
+            onclick={() => copyPasswordField("mysql")}
           >
-            Copier
+            {copiedField === "mysql" ? "Copié ✓" : "Copier"}
           </button>
         </div>
       </div>
@@ -630,19 +753,33 @@
       <div class="field">
         <label for="db-root-pass">Mot de passe administrateur</label>
         <div class="input-row">
-          <input
-            id="db-root-pass"
-            type={showDbPasswords ? "text" : "password"}
-            class="input mono"
-            disabled={dbLocked}
-            bind:value={draft.mysqlRootPassword}
-          />
+          {#if dbLocked}
+            <input
+              id="db-root-pass"
+              type={showDbPasswords ? "text" : "password"}
+              class="input mono"
+              autocomplete="off"
+              disabled
+              value={showDbPasswords && revealedPasswords
+                ? revealedPasswords.mysqlRootPassword
+                : "••••••••••••••••••••"}
+            />
+          {:else}
+            <input
+              id="db-root-pass"
+              type={showDbPasswords ? "text" : "password"}
+              class="input mono"
+              autocomplete="off"
+              bind:value={draft.mysqlRootPassword}
+            />
+          {/if}
           <button
             type="button"
             class="btn btn-secondary"
-            onclick={() => copyText(draft.mysqlRootPassword)}
+            disabled={revealingPasswords}
+            onclick={() => copyPasswordField("root")}
           >
-            Copier
+            {copiedField === "root" ? "Copié ✓" : "Copier"}
           </button>
         </div>
       </div>
@@ -652,9 +789,16 @@
       <button
         type="button"
         class="btn btn-secondary"
-        onclick={() => (showDbPasswords = !showDbPasswords)}
+        disabled={revealingPasswords}
+        onclick={toggleShowDbPasswords}
       >
-        {showDbPasswords ? "Masquer les mots de passe" : "Afficher les mots de passe"}
+        {#if revealingPasswords}
+          Chargement…
+        {:else if showDbPasswords}
+          Masquer les mots de passe
+        {:else}
+          Afficher les mots de passe
+        {/if}
       </button>
 
       {#if dbLocked && !showRotationPanel}
@@ -678,7 +822,9 @@
 
     {#if showRotationPanel}
       <section class="rotation-box">
-        <h3 style="margin-bottom: 6px;">Changement sécurisé des mots de passe MySQL</h3>
+        <h2 style="font-size: 1.05rem; margin-bottom: 6px;">
+          Changement sécurisé des mots de passe MySQL
+        </h2>
         <p class="field__hint" style="margin-bottom: 14px;">
           L’application mettra automatiquement à jour MySQL, votre fichier <span class="mono"
             >.env</span
@@ -693,6 +839,7 @@
               id="rot-user-pwd"
               type={showNewPasswords ? "text" : "password"}
               class="input mono"
+              autocomplete="off"
               bind:value={newMysqlPassword}
             />
           </div>
@@ -703,6 +850,7 @@
               id="rot-root-pwd"
               type={showNewPasswords ? "text" : "password"}
               class="input mono"
+              autocomplete="off"
               bind:value={newRootPassword}
             />
           </div>
@@ -729,7 +877,7 @@
           </button>
           <button
             type="button"
-            class="btn btn-link"
+            class="btn btn-secondary"
             disabled={busy}
             onclick={() => (showRotationPanel = false)}
           >
@@ -740,32 +888,46 @@
     {/if}
   {/if}
 
-  <div class={["wizard-footer", "settings-footer", isDirty && "settings-footer--dirty"]}>
-    <button type="button" class="btn btn-secondary" disabled={!isDirty || busy} onclick={revertDraft}>
-      Annuler les modifications
-    </button>
+  {#if !showRotationPanel}
+    <div class={["wizard-footer", "settings-footer", isDirty && "settings-footer--dirty"]}>
+      <div class="actions-row">
+        <button
+          type="button"
+          class="btn btn-secondary"
+          disabled={!isDirty || busy}
+          onclick={revertDraft}
+        >
+          Annuler les modifications
+        </button>
+        {#if isDirty}
+          <span class="field__hint" style="font-weight: 600; color: var(--warning-ink);">
+            Modifications non enregistrées
+          </span>
+        {/if}
+      </div>
 
-    <div class="actions-row">
-      <button
-        type="button"
-        class="btn btn-secondary"
-        disabled={!isDirty || busy}
-        onclick={() => handleSave(false)}
-      >
-        Enregistrer uniquement
-      </button>
-      <button
-        type="button"
-        class="btn btn-primary"
-        disabled={!isDirty || busy}
-        onclick={() => handleSave(true)}
-      >
-        {busy
-          ? "Application en cours…"
-          : stackRunning
-            ? "Enregistrer et appliquer"
-            : "Enregistrer"}
-      </button>
+      <div class="actions-row">
+        <button
+          type="button"
+          class="btn btn-secondary"
+          disabled={!isDirty || busy}
+          onclick={() => handleSave(false)}
+        >
+          Enregistrer uniquement
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={!isDirty || busy}
+          onclick={() => handleSave(true)}
+        >
+          {busy
+            ? "Application en cours…"
+            : stackRunning
+              ? "Enregistrer et appliquer"
+              : "Enregistrer"}
+        </button>
+      </div>
     </div>
-  </div>
+  {/if}
 </div>

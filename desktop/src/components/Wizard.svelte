@@ -30,6 +30,7 @@
   } from "../lib/types";
   import ConsoleOutput from "./ConsoleOutput.svelte";
   import ErrorCard from "./ErrorCard.svelte";
+  import { prefixTimestamp } from "../lib/format";
 
   interface Props {
     onComplete: (snapshot: DashboardSnapshot) => void;
@@ -68,6 +69,7 @@
     ianseoUpdateForce: false,
     ianseoModules: "none",
     ianseoModulesLang: "fr",
+    ianseoUiOverlay: true,
     ianseoBackupEnabled: true,
     ianseoBackupDir: "./backups",
     ianseoBackupInterval: 300,
@@ -120,13 +122,7 @@
       unlisten = await onStackProgress((ev) => {
         progress = ev;
         if (ev.detailLine) {
-          const hasTs =
-            /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(ev.detailLine) ||
-            /^\[?\d{2}:\d{2}:\d{2}\]?\s/.test(ev.detailLine);
-          const entry = hasTs
-            ? ev.detailLine
-            : `${new Date().toTimeString().slice(0, 8)} ${ev.detailLine}`;
-          detailLines = [...detailLines.slice(-149), entry];
+          detailLines = [...detailLines.slice(-149), prefixTimestamp(ev.detailLine)];
         }
       });
     })();
@@ -212,18 +208,26 @@
   }
 
   async function browseTargetFolder() {
-    const picked = await pickFolder("Choisir le dossier d'installation d'Ianseo");
-    if (picked) {
-      targetDir = picked;
+    try {
+      const picked = await pickFolder("Choisir le dossier d'installation d'Ianseo");
+      if (picked) {
+        targetDir = picked;
+      }
+    } catch (e) {
+      error = normalizeAppError(e);
     }
   }
 
   async function browseExistingFolder() {
     error = null;
-    const picked = await pickFolder("Sélectionner votre dossier ianseo-docker existant");
-    if (picked) {
-      existingDir = picked;
-      existingInspection = await inspectWorkspaceDir(picked);
+    try {
+      const picked = await pickFolder("Sélectionner votre dossier ianseo-docker existant");
+      if (picked) {
+        existingDir = picked;
+        existingInspection = await inspectWorkspaceDir(picked);
+      }
+    } catch (e) {
+      error = normalizeAppError(e);
     }
   }
 
@@ -246,7 +250,11 @@
       portCheck = null;
       return;
     }
-    portCheck = await checkPortAvailability(settings.webBindAddress, settings.webPort);
+    try {
+      portCheck = await checkPortAvailability(settings.webBindAddress, settings.webPort);
+    } catch (e) {
+      error = normalizeAppError(e);
+    }
   }
 
   async function useSuggestedPort(port: number) {
@@ -255,9 +263,21 @@
   }
 
   async function regeneratePasswords() {
-    const pwds = await generatePasswords();
-    settings.mysqlPassword = pwds.mysqlPassword;
-    settings.mysqlRootPassword = pwds.mysqlRootPassword;
+    try {
+      const pwds = await generatePasswords();
+      settings.mysqlPassword = pwds.mysqlPassword;
+      settings.mysqlRootPassword = pwds.mysqlRootPassword;
+    } catch (e) {
+      error = normalizeAppError(e);
+    }
+  }
+
+  async function handleOpenIanseoUrl(url: string) {
+    try {
+      await openExternalUrl(url);
+    } catch (e) {
+      error = normalizeAppError(e);
+    }
   }
 
   async function goToStep(next: 1 | 2 | 3 | 4 | 5) {
@@ -320,6 +340,7 @@
   <nav class="stepper" aria-label="Étapes de configuration">
     {#each stepsMeta as item}
       <div
+        aria-current={step === item.num ? "step" : undefined}
         class={[
           "step-pill",
           step === item.num && "step-pill--active",
@@ -626,6 +647,11 @@
           </span>
         </button>
       </div>
+      {#if settings.webBindAddress === "0.0.0.0"}
+        <span class="field__hint" style="margin-top: 4px;">
+          Astuce sécurité : utilisez ce mode uniquement sur le Wi-Fi privé du club ou un routeur dédié à la compétition (le trafic local est en HTTP).
+        </span>
+      {/if}
     </div>
 
     <div class="grid-2">
@@ -686,7 +712,7 @@
       </label>
       <span class="field__hint">
         Laissé décoché par défaut pour figer la version et démarrer rapidement hors-ligne le jour
-        d’une compétition. Vous pourrez toujours mettre à jour manuellement depuis l’onglet Mises à jour.
+        d’une compétition. Vous pourrez toujours mettre à jour manuellement depuis l’onglet Mise à jour.
       </span>
     </div>
 
@@ -715,6 +741,7 @@
         id="mysql-pwd"
         type={showPasswords ? "text" : "password"}
         class="input mono"
+        autocomplete="off"
         bind:value={settings.mysqlPassword}
       />
     </div>
@@ -725,6 +752,7 @@
         id="mysql-root-pwd"
         type={showPasswords ? "text" : "password"}
         class="input mono"
+        autocomplete="off"
         bind:value={settings.mysqlRootPassword}
       />
     </div>
@@ -768,7 +796,7 @@
           <button
             type="button"
             class="btn btn-primary"
-            onclick={() => openExternalUrl(finishedSnapshot!.localUrl)}
+            onclick={() => handleOpenIanseoUrl(finishedSnapshot!.localUrl)}
           >
             Ouvrir Ianseo dans le navigateur
           </button>

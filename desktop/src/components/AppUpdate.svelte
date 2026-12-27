@@ -77,8 +77,16 @@
     }
   }
 
+  async function handleOpenLink(url: string) {
+    try {
+      await openExternalUrl(url);
+    } catch (e) {
+      error = normalizeAppError(e);
+    }
+  }
+
   onMount(() => {
-    if (!updateInfo && snapshot.settings.ianseoAutoUpdate) {
+    if (!updateInfo && snapshot.autoUpdateApp) {
       handleCheck();
     }
   });
@@ -97,6 +105,7 @@
       <div class="title-row">
         <h1 style="font-size: 1.35rem;">Application Ianseo Docker</h1>
         <InfoTip
+          label="Aide : Application Ianseo Docker"
           text="Mettre à jour cette application ne coupe jamais Ianseo ni vos compétitions en cours. Chaque mise à jour est vérifiée par signature cryptographique."
         />
       </div>
@@ -175,6 +184,7 @@
     <div class="title-row">
       <h2 style="font-size: 1.05rem;">Téléchargement automatique en arrière-plan</h2>
       <InfoTip
+        label="Aide : Téléchargement automatique"
         text="Télécharge les nouvelles versions de l’application dès qu’une connexion Internet est disponible. Le redémarrage attend toujours votre clic."
       />
     </div>
@@ -200,6 +210,7 @@
       <div class="title-row">
         <h2 style="font-size: 1.05rem;">Licence libre (GNU GPL v3.0)</h2>
         <InfoTip
+          label="Aide : Licence libre"
           text="Logiciel libre sans aucune télémétrie. Toutes vos compétitions, noms d’archers et photos restent strictement sur cet ordinateur. Le code source correspondant est disponible publiquement sur GitHub."
         />
       </div>
@@ -213,7 +224,7 @@
         type="button"
         class="btn btn-secondary btn--sm"
         onclick={() =>
-          openExternalUrl(
+          handleOpenLink(
             updateInfo?.releasesUrl ?? "https://github.com/Imerpg/ianseo-docker/releases",
           )}
       >
@@ -223,7 +234,7 @@
       <button
         type="button"
         class="btn-link"
-        onclick={() => openExternalUrl("https://github.com/Imerpg/ianseo-docker")}
+        onclick={() => handleOpenLink("https://github.com/Imerpg/ianseo-docker")}
       >
         Code source
       </button>
