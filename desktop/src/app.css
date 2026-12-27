@@ -1025,6 +1025,11 @@ select {
   right: 0;
 }
 
+.infotip__popover--up {
+  top: auto;
+  bottom: calc(100% + 7px);
+}
+
 /* ==========================================================================
    Toasts compacts style Arcane / Sonner (en bas à droite)
    ========================================================================== */
@@ -2884,7 +2889,6 @@ select {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
-  overflow: hidden;
 }
 
 .pref-row {
