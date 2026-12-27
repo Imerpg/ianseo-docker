@@ -895,63 +895,103 @@ pub async fn check_ianseo_release_reachable(
     }
 }
 
-/// Inspect Docker CLI, daemon availability, and Docker Compose v2 plugin status.
-pub async fn check_docker(custom_path: Option<&str>) -> DockerDiagnostics {
+/// Static Docker CLI metadata cached across dashboard polls so polling only runs `docker info`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedDockerStatic {
+    pub docker_path: String,
+    pub docker_version: Option<String>,
+    pub compose_v2_available: bool,
+    pub compose_version: Option<String>,
+}
+
+/// Inspect Docker CLI, daemon availability, and Docker Compose v2 plugin status, reusing cached
+/// CLI/Compose versions when the binary path has not changed.
+pub async fn check_docker_with_cache(
+    custom_path: Option<&str>,
+    cached: Option<&CachedDockerStatic>,
+) -> (DockerDiagnostics, Option<CachedDockerStatic>) {
     let os = current_os_name().to_string();
     let can_launch = can_launch_docker_desktop();
     let can_auto_install = can_auto_install_docker();
 
     let Some(docker_bin) = locate_docker_binary(custom_path) else {
-        return DockerDiagnostics {
-            docker_found: false,
-            docker_path: None,
-            daemon_running: false,
-            docker_version: None,
-            compose_v2_available: false,
-            compose_version: None,
-            os,
-            can_launch_desktop: can_launch,
-            can_auto_install,
-            error: Some(AppError::docker_missing()),
-        };
-    };
-
-    let docker_path = Some(docker_bin.display().to_string());
-
-    let mut ver_cmd = Command::new(&docker_bin);
-    configure_command(&mut ver_cmd);
-    let docker_version = ver_cmd
-        .args(["--version"])
-        .output()
-        .await
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    // Check Compose v2 plugin availability
-    let mut compose_cmd = Command::new(&docker_bin);
-    configure_command(&mut compose_cmd);
-    let compose_out = compose_cmd
-        .args(["compose", "version", "--short"])
-        .output()
-        .await;
-    let (compose_v2_available, compose_version, compose_err) = match compose_out {
-        Ok(o) if o.status.success() => (
-            true,
-            Some(String::from_utf8_lossy(&o.stdout).trim().to_string()),
+        return (
+            DockerDiagnostics {
+                docker_found: false,
+                docker_path: None,
+                daemon_running: false,
+                docker_version: None,
+                compose_v2_available: false,
+                compose_version: None,
+                os,
+                can_launch_desktop: can_launch,
+                can_auto_install,
+                error: Some(AppError::docker_missing()),
+            },
             None,
-        ),
-        Ok(o) => {
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            );
-            (false, None, Some(combined.trim().to_string()))
-        }
-        Err(e) => (false, None, Some(e.to_string())),
+        );
     };
+
+    let docker_path_str = docker_bin.display().to_string();
+    let cache_hit = cached.filter(|c| c.docker_path == docker_path_str && c.compose_v2_available);
+
+    let (docker_version, compose_v2_available, compose_version, compose_err, next_cache) =
+        if let Some(hit) = cache_hit {
+            (
+                hit.docker_version.clone(),
+                hit.compose_v2_available,
+                hit.compose_version.clone(),
+                None,
+                None,
+            )
+        } else {
+            let mut ver_cmd = Command::new(&docker_bin);
+            configure_command(&mut ver_cmd);
+            let mut compose_cmd = Command::new(&docker_bin);
+            configure_command(&mut compose_cmd);
+
+            let (ver_out, compose_out) = tokio::join!(
+                ver_cmd.args(["--version"]).output(),
+                compose_cmd.args(["compose", "version", "--short"]).output()
+            );
+
+            let docker_version = ver_out
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty());
+
+            let (compose_v2_available, compose_version, compose_err) = match compose_out {
+                Ok(o) if o.status.success() => (
+                    true,
+                    Some(String::from_utf8_lossy(&o.stdout).trim().to_string()),
+                    None,
+                ),
+                Ok(o) => {
+                    let combined = format!(
+                        "{}\n{}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    );
+                    (false, None, Some(combined.trim().to_string()))
+                }
+                Err(e) => (false, None, Some(e.to_string())),
+            };
+
+            let entry = CachedDockerStatic {
+                docker_path: docker_path_str.clone(),
+                docker_version: docker_version.clone(),
+                compose_v2_available,
+                compose_version: compose_version.clone(),
+            };
+            (
+                docker_version,
+                compose_v2_available,
+                compose_version,
+                compose_err,
+                Some(entry),
+            )
+        };
 
     // Check Docker daemon connectivity
     let mut info_cmd = Command::new(&docker_bin);
@@ -982,18 +1022,26 @@ pub async fn check_docker(custom_path: Option<&str>) -> DockerDiagnostics {
         None
     };
 
-    DockerDiagnostics {
-        docker_found: true,
-        docker_path,
-        daemon_running,
-        docker_version,
-        compose_v2_available,
-        compose_version,
-        os,
-        can_launch_desktop: can_launch,
-        can_auto_install,
-        error,
-    }
+    (
+        DockerDiagnostics {
+            docker_found: true,
+            docker_path: Some(docker_path_str),
+            daemon_running,
+            docker_version,
+            compose_v2_available,
+            compose_version,
+            os,
+            can_launch_desktop: can_launch,
+            can_auto_install,
+            error,
+        },
+        next_cache,
+    )
+}
+
+/// Inspect Docker CLI, daemon availability, and Docker Compose v2 plugin status.
+pub async fn check_docker(custom_path: Option<&str>) -> DockerDiagnostics {
+    check_docker_with_cache(custom_path, None).await.0
 }
 
 /// Parse `docker compose ps --format json` output, supporting both NDJSON (Compose >= 2.21)

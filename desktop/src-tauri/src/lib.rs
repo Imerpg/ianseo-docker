@@ -141,6 +141,7 @@ pub fn run() {
             commands::check_port_availability,
             commands::recommend_port,
             commands::generate_passwords,
+            commands::reveal_database_passwords,
             commands::get_dashboard_snapshot,
             commands::setup_new_workspace,
             commands::adopt_workspace,

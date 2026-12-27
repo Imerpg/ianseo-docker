@@ -155,6 +155,9 @@ pub fn custom_modules_catalog() -> Vec<CustomModuleInfo> {
         .collect()
 }
 
+/// Sentinel returned to the frontend in `DashboardSnapshot.settings` instead of cleartext secrets.
+pub const MASKED_SECRET: &str = "__IANSEO_SECRET_MASKED__";
+
 fn default_db_host() -> String {
     "db".to_string()
 }
@@ -194,6 +197,8 @@ pub struct EnvSettings {
     pub ianseo_update_force: bool,
     pub ianseo_modules: String,
     pub ianseo_modules_lang: String,
+    #[serde(default = "default_true")]
+    pub ianseo_ui_overlay: bool,
     pub ianseo_backup_enabled: bool,
     pub ianseo_backup_dir: String,
     pub ianseo_backup_interval: u64,
@@ -224,6 +229,7 @@ impl Default for EnvSettings {
             ianseo_update_force: false,
             ianseo_modules: "none".to_string(),
             ianseo_modules_lang: "fr".to_string(),
+            ianseo_ui_overlay: true,
             ianseo_backup_enabled: true,
             ianseo_backup_dir: "./backups".to_string(),
             ianseo_backup_interval: 300,
@@ -255,6 +261,35 @@ impl EnvSettings {
             uses_default_root_password,
             exposed_on_lan,
             high_risk,
+        }
+    }
+
+    /// Return a copy whose non-empty secret fields are replaced with `MASKED_SECRET`
+    /// so routine dashboard snapshots never transmit cleartext passwords into the webview.
+    pub fn with_redacted_secrets(&self) -> Self {
+        let mut copy = self.clone();
+        if !copy.mysql_password.is_empty() {
+            copy.mysql_password = MASKED_SECRET.to_string();
+        }
+        if !copy.mysql_root_password.is_empty() {
+            copy.mysql_root_password = MASKED_SECRET.to_string();
+        }
+        if !copy.ianseo_update_pass.is_empty() {
+            copy.ianseo_update_pass = MASKED_SECRET.to_string();
+        }
+        copy
+    }
+
+    /// Restore real secrets from `current` whenever a redacted sentinel is submitted back.
+    pub fn resolve_masked_secrets(&mut self, current: &Self) {
+        if self.mysql_password == MASKED_SECRET {
+            self.mysql_password = current.mysql_password.clone();
+        }
+        if self.mysql_root_password == MASKED_SECRET {
+            self.mysql_root_password = current.mysql_root_password.clone();
+        }
+        if self.ianseo_update_pass == MASKED_SECRET {
+            self.ianseo_update_pass = current.ianseo_update_pass.clone();
         }
     }
 
@@ -317,11 +352,7 @@ impl EnvSettings {
         if self.ianseo_backup_dir.trim().is_empty() {
             return Err("Le dossier de sauvegarde ne peut pas être vide.".to_string());
         }
-        if self.ianseo_url.trim().is_empty()
-            || (!self.ianseo_url.starts_with("http://") && !self.ianseo_url.starts_with("https://"))
-        {
-            return Err("L'URL interne de mise à jour doit commencer par http:// ou https://.".to_string());
-        }
+        validate_internal_ianseo_url(&self.ianseo_url)?;
         Ok(())
     }
 
@@ -350,6 +381,10 @@ impl EnvSettings {
             ),
             ("IANSEO_MODULES", self.ianseo_modules.clone()),
             ("IANSEO_MODULES_LANG", self.ianseo_modules_lang.clone()),
+            (
+                "IANSEO_UI_OVERLAY",
+                if self.ianseo_ui_overlay { "1" } else { "0" }.to_string(),
+            ),
             (
                 "IANSEO_BACKUP_ENABLED",
                 if self.ianseo_backup_enabled { "1" } else { "0" }.to_string(),
@@ -395,7 +430,11 @@ impl EnvSettings {
             &self.mysql_root_password,
             &self.ianseo_update_pass,
         ] {
-            if candidate.len() >= 4 && candidate != "ianseo" && candidate != "ianseo_root" {
+            if candidate.len() >= 4
+                && candidate != "ianseo"
+                && candidate != "ianseo_root"
+                && candidate != MASKED_SECRET
+            {
                 out.push(candidate.clone());
             }
         }
@@ -405,7 +444,7 @@ impl EnvSettings {
     /// Plain-text configuration summary safe for diagnostic reports (all secrets redacted).
     pub fn redacted_summary(&self) -> String {
         format!(
-            "IANSEO_VERSION={}\nWEB_PORT={}\nWEB_BIND_ADDRESS={}\nMYSQL_DATABASE={}\nMYSQL_USER={}\nMYSQL_PASSWORD=[MASQUÉ]\nMYSQL_ROOT_PASSWORD=[MASQUÉ]\nDB_HOST={}\nMYSQL_SSL_SKIP={}\nIANSEO_AUTO_UPDATE={}\nIANSEO_UPDATE_FORCE={}\nIANSEO_MODULES={}\nIANSEO_MODULES_LANG={}\nIANSEO_BACKUP_ENABLED={}\nIANSEO_BACKUP_DIR={}\nIANSEO_BACKUP_INTERVAL={}\nIANSEO_BACKUP_PICTURES={}\nIANSEO_BACKUP_KEEP={}\nIANSEO_AUTO_IMPORT={}\nIANSEO_IMPORT_OVERWRITE={}",
+            "IANSEO_VERSION={}\nWEB_PORT={}\nWEB_BIND_ADDRESS={}\nMYSQL_DATABASE={}\nMYSQL_USER={}\nMYSQL_PASSWORD=[MASQUÉ]\nMYSQL_ROOT_PASSWORD=[MASQUÉ]\nDB_HOST={}\nMYSQL_SSL_SKIP={}\nIANSEO_AUTO_UPDATE={}\nIANSEO_UPDATE_FORCE={}\nIANSEO_MODULES={}\nIANSEO_MODULES_LANG={}\nIANSEO_UI_OVERLAY={}\nIANSEO_BACKUP_ENABLED={}\nIANSEO_BACKUP_DIR={}\nIANSEO_BACKUP_INTERVAL={}\nIANSEO_BACKUP_PICTURES={}\nIANSEO_BACKUP_KEEP={}\nIANSEO_AUTO_IMPORT={}\nIANSEO_IMPORT_OVERWRITE={}",
             self.ianseo_version,
             self.web_port,
             self.web_bind_address,
@@ -417,6 +456,7 @@ impl EnvSettings {
             if self.ianseo_update_force { "1" } else { "0" },
             self.ianseo_modules,
             self.ianseo_modules_lang,
+            if self.ianseo_ui_overlay { "1" } else { "0" },
             if self.ianseo_backup_enabled { "1" } else { "0" },
             self.ianseo_backup_dir,
             self.ianseo_backup_interval,
@@ -426,6 +466,97 @@ impl EnvSettings {
             if self.ianseo_import_overwrite { "1" } else { "0" },
         )
     }
+}
+
+/// Strictly restrict `IANSEO_URL` to local container endpoints (`http://localhost/...` or
+/// `http://127.0.0.1/...`) without characters that could inject `curl --config` directives.
+fn validate_internal_ianseo_url(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'' || c == '\\')
+    {
+        return Err(
+            "L'URL interne de mise à jour contient des caractères non autorisés (espaces, guillemets ou retours à la ligne)."
+                .to_string(),
+        );
+    }
+    let parsed = tauri::Url::parse(trimmed)
+        .map_err(|_| "L'URL interne de mise à jour est invalide.".to_string())?;
+    if parsed.scheme() != "http" {
+        return Err(
+            "L'URL interne de mise à jour doit utiliser http:// sur localhost ou 127.0.0.1."
+                .to_string(),
+        );
+    }
+    match parsed.host_str() {
+        Some("localhost") | Some("127.0.0.1") => {}
+        _ => {
+            return Err(
+                "L'URL interne de mise à jour doit cibler exclusivement localhost ou 127.0.0.1."
+                    .to_string(),
+            );
+        }
+    }
+    if !parsed.path().starts_with("/ianseo/Update/") || parsed.path().contains("..") {
+        return Err(
+            "L'URL interne de mise à jour doit pointer vers /ianseo/Update/ (ex. http://localhost/ianseo/Update/index-action.php)."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Validate a user-supplied file path for export/import commands (rejects empty paths, control
+/// characters, parent traversal, dotfiles, and unexpected extensions).
+pub fn validate_user_file_path(
+    raw: &str,
+    allowed_extensions: &[&str],
+    label: &str,
+) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c == '\0') {
+        return Err(format!("{label} : chemin de fichier invalide."));
+    }
+    let path = PathBuf::from(trimmed);
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!(
+            "{label} : le chemin ne doit pas contenir de segment parent (« .. »)."
+        ));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("{label} : nom de fichier manquant."))?;
+    if file_name.starts_with('.') {
+        return Err(format!(
+            "{label} : l'écriture vers un fichier caché (« {file_name} ») est refusée."
+        ));
+    }
+    if !allowed_extensions.is_empty() {
+        let ext_ok = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| {
+                allowed_extensions
+                    .iter()
+                    .any(|allowed| e.eq_ignore_ascii_case(allowed))
+            })
+            .unwrap_or(false);
+        if !ext_ok {
+            let exts = allowed_extensions
+                .iter()
+                .map(|e| format!(".{e}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "{label} : extension attendue ({exts})."
+            ));
+        }
+    }
+    Ok(path)
 }
 
 fn validate_identifier(label: &str, value: &str) -> Result<(), String> {
@@ -585,6 +716,7 @@ impl EnvDocument {
             ianseo_update_force: get_bool("IANSEO_UPDATE_FORCE", defaults.ianseo_update_force),
             ianseo_modules: get_str("IANSEO_MODULES", defaults.ianseo_modules),
             ianseo_modules_lang: get_str("IANSEO_MODULES_LANG", defaults.ianseo_modules_lang),
+            ianseo_ui_overlay: get_bool("IANSEO_UI_OVERLAY", defaults.ianseo_ui_overlay),
             ianseo_backup_enabled: get_bool(
                 "IANSEO_BACKUP_ENABLED",
                 defaults.ianseo_backup_enabled,
@@ -728,7 +860,7 @@ pub fn write_env_atomic(target: &Path, content: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
+pub fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -965,5 +1097,61 @@ MYSQL_PASSWORD=oldpass
         assert!(catalog.iter().any(|m| m.id == "CONTROLE_TXT"));
         assert!(catalog.iter().any(|m| m.id == "LITE_MONITOR"));
         assert!(catalog.iter().any(|m| m.id == "OCR"));
+    }
+
+    #[test]
+    fn ianseo_url_blocks_external_hosts_and_curl_config_injection() {
+        let mut s = EnvSettings::default();
+        assert!(s.validate().is_ok());
+
+        s.ianseo_url = "http://127.0.0.1:8080/ianseo/Update/index-action.php".to_string();
+        assert!(s.validate().is_ok());
+
+        for bad in [
+            "http://evil.example.com/ianseo/Update/index-action.php",
+            "https://localhost/ianseo/Update/index-action.php",
+            "http://localhost/other/path.php",
+            "http://localhost/ianseo/Update/../../etc/passwd",
+            "http://localhost/ianseo/Update/index.php\"\noutput=/tmp/pwn",
+            "http://localhost/ianseo/Update/index.php -o /tmp/pwn",
+        ] {
+            s.ianseo_url = bad.to_string();
+            assert!(s.validate().is_err(), "expected rejection for: {bad}");
+        }
+    }
+
+    #[test]
+    fn redacted_settings_round_trip_preserves_real_secrets() {
+        let real = EnvSettings {
+            mysql_password: generate_strong_password(24),
+            mysql_root_password: generate_strong_password(24),
+            ianseo_update_pass: "CustomUpdatePass42".to_string(),
+            ianseo_ui_overlay: false,
+            ..Default::default()
+        };
+
+        let redacted = real.with_redacted_secrets();
+        assert_eq!(redacted.mysql_password, MASKED_SECRET);
+        assert_eq!(redacted.mysql_root_password, MASKED_SECRET);
+        assert_eq!(redacted.ianseo_update_pass, MASKED_SECRET);
+        assert!(!redacted.ianseo_ui_overlay);
+
+        let mut submitted = redacted.clone();
+        submitted.web_port = 8088;
+        submitted.resolve_masked_secrets(&real);
+        assert_eq!(submitted.mysql_password, real.mysql_password);
+        assert_eq!(submitted.mysql_root_password, real.mysql_root_password);
+        assert_eq!(submitted.ianseo_update_pass, real.ianseo_update_pass);
+        assert_eq!(submitted.web_port, 8088);
+    }
+
+    #[test]
+    fn user_file_path_validation_blocks_traversal_dotfiles_and_wrong_ext() {
+        assert!(validate_user_file_path("/tmp/report.txt", &["txt", "log"], "Rapport").is_ok());
+        assert!(validate_user_file_path("/tmp/dump.SQL", &["sql"], "SQL").is_ok());
+        assert!(validate_user_file_path("/tmp/.env", &["txt"], "Rapport").is_err());
+        assert!(validate_user_file_path("/tmp/../etc/passwd.txt", &["txt"], "Rapport").is_err());
+        assert!(validate_user_file_path("/tmp/report.sh", &["txt", "log"], "Rapport").is_err());
+        assert!(validate_user_file_path("   ", &["txt"], "Rapport").is_err());
     }
 }
