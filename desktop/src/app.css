@@ -935,9 +935,18 @@ select {
   transition: background 0.18s ease, border-color 0.18s ease;
 }
 
+.switch:hover:not(:disabled):not(.switch--on) {
+  border-color: var(--primary);
+}
+
 .switch--on {
-  background: var(--success);
-  border-color: var(--success);
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.switch--on:hover:not(:disabled) {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
 }
 
 .switch:disabled {
