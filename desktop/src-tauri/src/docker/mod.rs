@@ -33,6 +33,15 @@ pub struct DockerInstallOutcome {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct UninstallCapabilities {
+    pub os: String,
+    pub can_auto_uninstall_docker: bool,
+    pub has_windows_uninstaller: bool,
+    pub is_wsl: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ServiceStatus {
     pub service: String,
     pub container_name: String,
@@ -830,6 +839,332 @@ fi
             reboot_recommended: false,
             message: "Cette opération concerne uniquement Linux.".to_string(),
         })
+    }
+}
+
+/// Locate the Windows NSIS uninstaller (`uninstall.exe`) next to the running binary if present.
+pub fn find_windows_app_uninstaller() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("uninstall.exe")))
+            .filter(|candidate| candidate.is_file())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// Report platform capabilities for the in-app uninstall screen.
+pub fn detect_uninstall_capabilities() -> UninstallCapabilities {
+    #[cfg(target_os = "linux")]
+    let is_wsl = is_wsl_linux();
+    #[cfg(not(target_os = "linux"))]
+    let is_wsl = false;
+
+    UninstallCapabilities {
+        os: current_os_name().to_string(),
+        can_auto_uninstall_docker: can_auto_install_docker(),
+        has_windows_uninstaller: find_windows_app_uninstaller().is_some(),
+        is_wsl,
+    }
+}
+
+/// Uninstall Docker and its dependencies with user-approved elevation (Windows UAC or Linux pkexec).
+/// Never touches the user's workspace folder or `backups/` directory.
+/// Returns non-fatal informational warnings if any optional cleanup step was skipped.
+pub async fn uninstall_docker_and_dependencies<F>(
+    workspace_dir: Option<&Path>,
+    windows_script_path: Option<&Path>,
+    mut on_progress: F,
+) -> Result<Vec<String>, AppError>
+where
+    F: FnMut(ProgressEvent),
+{
+    #[cfg(target_os = "windows")]
+    {
+        const EMBEDDED_UNINSTALL_PS1: &str =
+            include_str!("../../resources/scripts/uninstall-docker.ps1");
+
+        let mut warnings = Vec::new();
+        let mut temp_dir_to_clean: Option<PathBuf> = None;
+
+        let script_path = match windows_script_path.filter(|p| p.is_file()) {
+            Some(existing) => existing.to_path_buf(),
+            None => {
+                let rand_suffix: u32 = rand::random();
+                let temp_dir = env::temp_dir().join(format!(
+                    "ianseo-docker-uninstall-{}-{rand_suffix:08x}",
+                    std::process::id()
+                ));
+                tokio::fs::create_dir_all(&temp_dir).await.map_err(|e| {
+                    AppError::workspace(format!("Impossible de créer le dossier temporaire : {e}"))
+                })?;
+                let script = temp_dir.join("uninstall-docker.ps1");
+                tokio::fs::write(&script, EMBEDDED_UNINSTALL_PS1)
+                    .await
+                    .map_err(|e| {
+                        let _ = std::fs::remove_dir_all(&temp_dir);
+                        AppError::workspace(format!(
+                            "Impossible d'écrire le script de désinstallation : {e}"
+                        ))
+                    })?;
+                temp_dir_to_clean = Some(temp_dir);
+                script
+            }
+        };
+
+        on_progress(ProgressEvent {
+            operation: "uninstall".to_string(),
+            step_index: 3,
+            total_steps: 4,
+            percent: 60,
+            label: "Désinstallation de Docker Desktop et nettoyage des dépendances (validez la fenêtre Windows si demandée)…"
+                .to_string(),
+            detail_line: None,
+        });
+
+        let mut cmd = Command::new("powershell.exe");
+        configure_command(&mut cmd);
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&script_path)
+        .args(["-SkipComposeDown", "-OutputUtf8"]);
+
+        if let Some(ws) = workspace_dir {
+            cmd.arg("-WorkspacePath").arg(ws);
+        }
+
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                if let Some(dir) = temp_dir_to_clean {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                return Err(AppError::workspace(format!(
+                    "Impossible de lancer PowerShell pour désinstaller Docker Desktop : {e}"
+                )));
+            }
+        };
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        let stderr_handle = tokio::spawn(async move {
+            let mut lines = Vec::new();
+            if let Some(err_stream) = stderr {
+                let mut reader = BufReader::new(err_stream).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        lines.push(trimmed.to_string());
+                    }
+                }
+            }
+            lines.join("\n")
+        });
+
+        let mut pct: u8 = 65;
+        if let Some(out_stream) = stdout {
+            let mut reader = BufReader::new(out_stream).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                pct = (pct + 4).min(92);
+                on_progress(ProgressEvent {
+                    operation: "uninstall".to_string(),
+                    step_index: 3,
+                    total_steps: 4,
+                    percent: pct,
+                    label: "Suppression de Docker Desktop et des dépendances…".to_string(),
+                    detail_line: Some(trimmed.to_string()),
+                });
+            }
+        }
+
+        let status = child.wait().await;
+        let stderr_text = stderr_handle.await.unwrap_or_default();
+
+        if let Some(dir) = temp_dir_to_clean {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        let status = status.map_err(|e| {
+            AppError::workspace(format!(
+                "Erreur lors de l'attente du script de désinstallation Docker : {e}"
+            ))
+        })?;
+
+        if !status.success() {
+            let code = status.code().unwrap_or(-1);
+            if code == 1223 || code == 1602 {
+                return Err(AppError::validation(
+                    "Désinstallation de Docker Desktop annulée : la confirmation administrateur Windows a été refusée.",
+                ));
+            }
+            let detail = if stderr_text.is_empty() {
+                format!("Code de sortie {code}.")
+            } else {
+                stderr_text
+            };
+            warnings.push(format!(
+                "Le désinstalleur Docker Desktop s'est terminé avec un avertissement ({detail})."
+            ));
+        }
+
+        on_progress(ProgressEvent {
+            operation: "uninstall".to_string(),
+            step_index: 4,
+            total_steps: 4,
+            percent: 100,
+            label: "Docker Desktop et ses dépendances ont été supprimés.".to_string(),
+            detail_line: None,
+        });
+
+        Ok(warnings)
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (workspace_dir, windows_script_path);
+        if is_wsl_linux() {
+            return Err(AppError::validation(
+                "Sous Windows Subsystem for Linux (WSL), Docker Desktop est installé côté Windows. Désinstallez-le depuis Windows (Paramètres → Applications) ou via le désinstalleur Windows d'Ianseo Docker.",
+            ));
+        }
+        if !linux_binary_exists("pkexec") || !linux_binary_exists("apt-get") {
+            return Err(AppError::validation(
+                "La désinstallation automatique de Docker nécessite Ubuntu ou Debian avec Polkit (pkexec). Supprimez les paquets Docker via le gestionnaire de paquets de votre distribution.",
+            ));
+        }
+
+        let username = resolve_linux_current_username().await?;
+
+        on_progress(ProgressEvent {
+            operation: "uninstall".to_string(),
+            step_index: 3,
+            total_steps: 4,
+            percent: 55,
+            label: "Demande d'autorisation système (mot de passe administrateur)…".to_string(),
+            detail_line: None,
+        });
+
+        let uninstall_script = r#"set -e
+export DEBIAN_FRONTEND=noninteractive
+systemctl stop docker.socket docker.service containerd.service 2>/dev/null || true
+systemctl disable docker.socket docker.service containerd.service 2>/dev/null || true
+PKGS=""
+for p in docker.io docker-compose-v2 docker-compose-plugin docker-ce docker-ce-cli containerd containerd.io docker-buildx-plugin docker-buildx docker-doc docker-ce-rootless-extras runc; do
+  if dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q "install ok installed"; then
+    PKGS="$PKGS $p"
+  fi
+done
+if [ -n "$PKGS" ]; then
+  apt-get purge -y $PKGS
+fi
+apt-get autoremove --purge -y
+rm -rf /var/lib/docker /var/lib/containerd /etc/docker /var/run/docker.sock
+if getent group docker >/dev/null 2>&1; then
+  gpasswd -d "$1" docker 2>/dev/null || true
+fi
+"#;
+
+        on_progress(ProgressEvent {
+            operation: "uninstall".to_string(),
+            step_index: 3,
+            total_steps: 4,
+            percent: 70,
+            label: "Suppression des paquets Docker, dépendances et données /var/lib/docker…"
+                .to_string(),
+            detail_line: None,
+        });
+
+        let out = Command::new("pkexec")
+            .args(["sh", "-c", uninstall_script, "_", &username])
+            .output()
+            .await
+            .map_err(|e| AppError::workspace(format!("Impossible de lancer pkexec : {e}")))?;
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let msg = if out.status.code() == Some(126) || out.status.code() == Some(127) {
+                "Désinstallation de Docker annulée : l'autorisation administrateur a été refusée."
+                    .to_string()
+            } else if stderr.is_empty() {
+                "Échec de la désinstallation automatique de Docker sur Linux.".to_string()
+            } else {
+                format!("Échec de la désinstallation de Docker : {stderr}")
+            };
+            return Err(AppError::workspace(msg));
+        }
+
+        if let Some(home) = dirs::home_dir() {
+            let user_docker_dir = home.join(".docker");
+            if user_docker_dir.exists() {
+                let _ = std::fs::remove_dir_all(user_docker_dir);
+            }
+        }
+
+        on_progress(ProgressEvent {
+            operation: "uninstall".to_string(),
+            step_index: 4,
+            total_steps: 4,
+            percent: 100,
+            label: "Docker Engine et ses dépendances ont été supprimés.".to_string(),
+            detail_line: None,
+        });
+
+        Ok(Vec::new())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (workspace_dir, windows_script_path);
+        on_progress(ProgressEvent {
+            operation: "uninstall".to_string(),
+            step_index: 3,
+            total_steps: 4,
+            percent: 75,
+            label: "Fermeture de Docker Desktop et nettoyage du dossier ~/.docker…".to_string(),
+            detail_line: None,
+        });
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            Command::new("osascript")
+                .args(["-e", "quit app \"Docker\""])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status(),
+        )
+        .await;
+        if let Some(home) = dirs::home_dir() {
+            let user_docker_dir = home.join(".docker");
+            if user_docker_dir.exists() {
+                let _ = std::fs::remove_dir_all(user_docker_dir);
+            }
+        }
+        on_progress(ProgressEvent {
+            operation: "uninstall".to_string(),
+            step_index: 4,
+            total_steps: 4,
+            percent: 100,
+            label: "Nettoyage terminé.".to_string(),
+            detail_line: None,
+        });
+        Ok(vec![
+            "Sur macOS, déplacez /Applications/Docker.app vers la Corbeille pour supprimer totalement Docker Desktop.".to_string(),
+        ])
     }
 }
 

@@ -19,6 +19,8 @@ import type {
   ResetOutcome,
   SqlExportResult,
   StackBackupEntry,
+  UninstallCapabilities,
+  UninstallOutcome,
   WorkspaceInspection,
 } from "./types";
 
@@ -254,6 +256,26 @@ export async function resetStack(
   confirmationText: string,
 ): Promise<ResetOutcome> {
   return invoke<ResetOutcome>("reset_stack", { mode, backupBefore, confirmationText });
+}
+
+export async function getUninstallCapabilities(): Promise<UninstallCapabilities> {
+  return invoke<UninstallCapabilities>("get_uninstall_capabilities");
+}
+
+export async function uninstallIanseoEnvironment(
+  backupBefore: boolean,
+  removeDockerAndDeps: boolean,
+  confirmationText: string,
+): Promise<UninstallOutcome> {
+  return invoke<UninstallOutcome>("uninstall_ianseo_environment", {
+    backupBefore,
+    removeDockerAndDeps,
+    confirmationText,
+  });
+}
+
+export async function launchAppUninstaller(): Promise<void> {
+  return invoke<void>("launch_app_uninstaller");
 }
 
 export async function getAppVersion(): Promise<string> {

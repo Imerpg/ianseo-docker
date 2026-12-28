@@ -27,10 +27,11 @@
   import InfoTip from "./InfoTip.svelte";
   import Logs from "./Logs.svelte";
   import Reset from "./Reset.svelte";
+  import Uninstall from "./Uninstall.svelte";
   import { formatSize } from "../lib/format";
   import { pushToast } from "../lib/toasts.svelte";
 
-  export type AdvancedSection = "server" | "sql" | "logs" | "system" | "reset";
+  export type AdvancedSection = "server" | "sql" | "logs" | "system" | "reset" | "uninstall";
 
   interface Props {
     snapshot: DashboardSnapshot;
@@ -968,6 +969,20 @@
     onResetComplete={(next) => {
       onUpdated(next);
       onNotifyDone("Réinitialisation terminée.");
+    }}
+    onOpenLogs={() => onSelectSection("logs")}
+  />
+
+<!-- ======================================================================
+     SECTION 6 : DÉSINSTALLATION (délégation complète à Uninstall.svelte)
+     ====================================================================== -->
+{:else if section === "uninstall"}
+  <Uninstall
+    {snapshot}
+    embedded={true}
+    onUninstallComplete={(next) => {
+      onUpdated(next);
+      onNotifyDone("Nettoyage de désinstallation terminé.");
     }}
     onOpenLogs={() => onSelectSection("logs")}
   />
