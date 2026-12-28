@@ -172,7 +172,7 @@ pub async fn get_dashboard_snapshot(
 mod tests {
     use super::{
         effective_updater_pubkey, is_unknown_code_option_error, is_unknown_file_option_error,
-        normalize_reset_confirmation, validate_external_url,
+        normalize_reset_confirmation, normalize_uninstall_confirmation, validate_external_url,
     };
     use crate::errors::classify_docker_error;
 
@@ -200,6 +200,26 @@ mod tests {
         );
         assert_eq!(normalize_reset_confirmation("RÉINITIALISER"), "REINITIALISER");
         assert_ne!(normalize_reset_confirmation("RESET"), "REINITIALISER");
+    }
+
+    #[test]
+    fn normalize_uninstall_confirmation_handles_accents_and_case() {
+        assert_eq!(
+            normalize_uninstall_confirmation("DESINSTALLER"),
+            "DESINSTALLER"
+        );
+        assert_eq!(
+            normalize_uninstall_confirmation("  désinstaller "),
+            "DESINSTALLER"
+        );
+        assert_eq!(
+            normalize_uninstall_confirmation("DÉSINSTALLER"),
+            "DESINSTALLER"
+        );
+        assert_ne!(
+            normalize_uninstall_confirmation("SUPPRIMER"),
+            "DESINSTALLER"
+        );
     }
 
     #[test]

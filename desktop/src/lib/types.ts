@@ -242,6 +242,24 @@ export interface ResetOutcome {
   archivedCompetitionsDir: string | null;
 }
 
+export interface UninstallCapabilities {
+  os: "windows" | "macos" | "linux";
+  canAutoUninstallDocker: boolean;
+  hasWindowsUninstaller: boolean;
+  isWsl: boolean;
+}
+
+export interface UninstallOutcome {
+  snapshot: DashboardSnapshot;
+  stackRemoved: boolean;
+  dockerRemoved: boolean;
+  safetyBackupNote: string | null;
+  preservedBackupDir: string | null;
+  launcherUninstallerAvailable: boolean;
+  nextSteps: string;
+  warnings: string[];
+}
+
 export interface AppUpdateInfo {
   status: "available" | "ready" | "upToDate" | "offline" | "unconfigured" | string;
   currentVersion: string;

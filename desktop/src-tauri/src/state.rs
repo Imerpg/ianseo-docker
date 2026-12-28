@@ -45,6 +45,7 @@ pub enum OperationKind {
     AppUpdate,
     DockerInstall,
     SwitchWorkspace,
+    Uninstall,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,7 +110,8 @@ pub fn compute_lifecycle_state(
             | OperationKind::RotatePasswords
             | OperationKind::AppUpdate
             | OperationKind::DockerInstall
-            | OperationKind::SwitchWorkspace => return StackLifecycleState::Starting,
+            | OperationKind::SwitchWorkspace
+            | OperationKind::Uninstall => return StackLifecycleState::Starting,
         }
     }
 

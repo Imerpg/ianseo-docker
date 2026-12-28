@@ -33,7 +33,10 @@
     "shortDescription": "Déploiement et gestion simplifiés d'Ianseo (tir à l'arc) avec Docker",
     "longDescription": "Application de bureau visuelle en français permettant d'installer, démarrer, sauvegarder et mettre à jour Ianseo via Docker Compose sans utiliser de terminal.",
     "license": "GPL-3.0",
-    "resources": ["resources/stack/**/*"],
+    "resources": [
+      "resources/stack/**/*",
+      "resources/scripts/uninstall-docker.ps1"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -44,7 +47,8 @@
       "nsis": {
         "languages": ["French", "English"],
         "displayLanguageSelector": false,
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "./windows/hooks.nsh"
       },
       "wix": {
         "language": "fr-FR"

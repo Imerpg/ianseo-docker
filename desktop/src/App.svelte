@@ -60,7 +60,8 @@
     { id: "sql", label: "Base SQL", icon: "file-text" },
     { id: "logs", label: "Journaux", icon: "terminal" },
     { id: "system", label: "Paramètres système", icon: "sliders" },
-    { id: "reset", label: "Réinitialisation", icon: "trash", danger: true },
+    { id: "reset", label: "Réinitialisation", icon: "restart", danger: true },
+    { id: "uninstall", label: "Désinstallation", icon: "trash", danger: true },
   ];
 
   let snapshot = $state<DashboardSnapshot | null>(null);
