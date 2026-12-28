@@ -60,14 +60,15 @@ Vous n’avez besoin d’installer le launcher **qu’une seule fois** : il se m
 | **Sauvegardes** | Régler la fréquence et le nombre de versions conservées (pilules segmentées), sauvegarder tout ou une seule compétition, importer un fichier `.ianseo`, déplier l’historique d’une compétition pour restaurer une version précise, ou purger les archives en fin de saison (**Nettoyer**, conforme RGPD). |
 | **Mise à jour** | Activer/désactiver le **Mode compétition hors-ligne** *(version figée par défaut pour un démarrage instantané sans Internet)* et lancer une mise à jour officielle d’Ianseo à la demande. |
 | **Réglages** | **Accès réseau** (Wi-Fi tablettes ou local uniquement, port web avec vérification, ouverture/fermeture auto de Docker, changement de dossier), **Sauvegarde auto**, **Modules tiers** (catalogue recherchable des 18 modules `IanseoModules` avec interrupteurs) et **Base de données** (identifiants protégés et rotation sécurisée des mots de passe). |
-| **Avancé** | **Version & serveur** (installer une version `AAAAMMJJ` précise, reconstruire la stack, restaurer un instantané `.app-backup/`), **Base SQL** (export/restauration complète `.sql`), **Journaux** (console en direct filtrable + export de rapport anonymisé), **Paramètres système** et **Réinitialisation** guidée. |
+| **Avancé** | **Version & serveur** (installer une version `AAAAMMJJ` précise, reconstruire la stack, restaurer un instantané `.app-backup/`), **Base SQL** (export/restauration complète `.sql`), **Journaux** (console en direct filtrable + export de rapport anonymisé), **Paramètres système**, **Réinitialisation** guidée et **Désinstallation** *(avec option pour supprimer également Docker et ses dépendances tout en conservant `./backups`)*. |
 | **Centre d’activité** | Bouton **Activité** en bas de la barre latérale : suivi en direct des opérations, console CLI stylisée (Docker BuildKit / Compose) avec bouton **Copier**, et historique complet recherchable. |
 
 <details>
-<summary>Premier lancement (Windows SmartScreen), prérequis Docker et retour en arrière</summary>
+<summary>Premier lancement (Windows SmartScreen), prérequis Docker, désinstallation et retour en arrière</summary>
 
 - **Windows SmartScreen** *(tant que la signature SignPath OSS n’est pas encore active)* : cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
 - **Docker absent ou fermé** : le launcher détecte automatiquement Docker sur Windows, Linux et **WSL 2**, propose de le démarrer (avec option *Toujours démarrer automatiquement*) ou de l’installer avec approbation explicite.
+- **Désinstallation propre** : dans le désinstalleur Windows (`*-setup.exe`) comme dans l’application (**Avancé → Désinstallation**, utile aussi sous Linux), une case à cocher optionnelle *(décochée par défaut)* permet de supprimer également Docker et toutes ses dépendances (conteneurs, volumes, images Ianseo et données/distros WSL Docker) tout en conservant vos sauvegardes `./backups/`.
 - **Retour en arrière (rollback)** : réinstallez simplement un bundle d’une release précédente depuis [GitHub Releases](https://github.com/Imerpg/ianseo-docker/releases) — vos fichiers `.env`, volumes Docker et `./backups/` ne sont jamais effacés. Pour les fichiers serveur (`Dockerfile`, `docker-compose.yml`, Apache), utilisez **Avancé → Version & serveur → Points de restauration (`.app-backup/`)**.
 - **Développement & packaging** : voir [`desktop/RELEASE.md`](desktop/RELEASE.md).
 

@@ -181,6 +181,9 @@ pub fn run() {
             commands::rollback_server_stack,
             commands::open_external_url,
             commands::open_workspace_folder,
+            commands::get_uninstall_capabilities,
+            commands::uninstall_ianseo_environment,
+            commands::launch_app_uninstaller,
         ])
         .run(tauri::generate_context!())
         .expect("erreur lors du lancement de l'application Ianseo Docker");
@@ -188,6 +191,8 @@ pub fn run() {
 
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
+    use std::path::Path;
+
     #[test]
     fn tauri_conf_contains_valid_updater_plugin_config() {
         let raw = include_str!("../tauri.conf.json");
@@ -206,6 +211,41 @@ mod tests {
         assert!(
             !cfg.pubkey.trim().is_empty(),
             "plugins.updater.pubkey must be embedded in tauri.conf.json so signed updates work in all builds"
+        );
+    }
+
+    #[test]
+    fn tauri_conf_wires_windows_nsis_uninstall_hooks_and_script() {
+        let raw = include_str!("../tauri.conf.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).expect("tauri.conf.json must be valid JSON");
+        let hooks = parsed
+            .pointer("/bundle/windows/nsis/installerHooks")
+            .and_then(|v| v.as_str())
+            .expect("bundle.windows.nsis.installerHooks must be configured");
+        assert_eq!(hooks, "./windows/hooks.nsh");
+
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(
+            manifest_dir.join("windows/hooks.nsh").is_file(),
+            "NSIS hooks file must exist on disk"
+        );
+        assert!(
+            manifest_dir
+                .join("resources/scripts/uninstall-docker.ps1")
+                .is_file(),
+            "Windows Docker uninstall PowerShell script must exist on disk"
+        );
+
+        let resources = parsed
+            .pointer("/bundle/resources")
+            .and_then(|v| v.as_array())
+            .expect("bundle.resources array must exist");
+        assert!(
+            resources
+                .iter()
+                .any(|r| r.as_str() == Some("resources/scripts/uninstall-docker.ps1")),
+            "bundle.resources must include resources/scripts/uninstall-docker.ps1"
         );
     }
 
