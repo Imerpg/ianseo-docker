@@ -30,8 +30,9 @@ pub async fn check_docker_status(
 }
 
 #[tauri::command]
-pub async fn launch_docker() -> Result<(), AppError> {
-    launch_docker_desktop().await
+pub async fn launch_docker(state: State<'_, AppRuntimeState>) -> Result<(), AppError> {
+    let custom = state.preferences.read().await.custom_docker_path.clone();
+    launch_docker_desktop(custom.as_deref()).await
 }
 
 /// Launch Docker after explicit user consent, optionally remembering consent so future app
@@ -46,8 +47,8 @@ pub async fn launch_docker_with_consent(
         prefs.auto_start_docker_consent = true;
         save_preferences_to(&preferences_file_path(), &prefs).map_err(AppError::workspace)?;
     }
-    launch_docker_desktop().await?;
     let custom = state.preferences.read().await.custom_docker_path.clone();
+    launch_docker_desktop(custom.as_deref()).await?;
     Ok(check_docker(custom.as_deref()).await)
 }
 

@@ -48,7 +48,9 @@
     | "pause"
     | "globe"
     | "file-text"
-    | "sparkles";
+    | "sparkles"
+    | "book"
+    | "help-circle";
 
   interface Props {
     name: IconName;
@@ -251,5 +253,12 @@
   {:else if name === "sparkles"}
     <path d="m12 3 1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3Z" />
     <path d="m19 15 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z" />
+  {:else if name === "book"}
+    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z" />
+  {:else if name === "help-circle"}
+    <circle cx="12" cy="12" r="9.5" />
+    <path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3" />
+    <circle cx="12" cy="17" r="1" fill="currentColor" stroke="none" />
   {/if}
 </svg>

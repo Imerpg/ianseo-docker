@@ -2,16 +2,19 @@
   import type { AppError } from "../lib/types";
   import { openExternalUrl } from "../lib/api";
   import ConsoleOutput from "./ConsoleOutput.svelte";
+  import Icon from "./Icon.svelte";
 
   interface Props {
     error: AppError;
     canLaunchDocker?: boolean;
     canAutoInstallDocker?: boolean;
+    launchingDocker?: boolean;
     os?: "windows" | "macos" | "linux";
     busy?: boolean;
     onRetry?: () => void;
     onLaunchDocker?: () => void;
     onInstallDocker?: (approved: boolean) => void;
+    onOpenDockerGuide?: () => void;
     onFixLinuxPermissions?: (approved: boolean) => void;
     onSwitchPort?: (port: number) => void;
     onRestoreBackup?: () => void;
@@ -22,11 +25,13 @@
     error,
     canLaunchDocker = false,
     canAutoInstallDocker = false,
+    launchingDocker = false,
     os,
     busy = false,
     onRetry,
     onLaunchDocker,
     onInstallDocker,
+    onOpenDockerGuide,
     onFixLinuxPermissions,
     onSwitchPort,
     onRestoreBackup,
@@ -131,12 +136,28 @@
             showInstallConsent = !showInstallConsent;
           }}
         >
-          Installer et démarrer Docker automatiquement
+          <Icon name="download" size={15} />
+          <span>Installer Docker automatiquement</span>
+        </button>
+      {/if}
+      {#if onOpenDockerGuide}
+        <button
+          type="button"
+          class={canAutoInstallDocker && onInstallDocker ? "btn btn-secondary" : "btn btn-primary"}
+          disabled={busy}
+          onclick={onOpenDockerGuide}
+        >
+          <Icon name="book" size={15} />
+          <span>Guide d’installation (tuto)</span>
         </button>
       {/if}
       <button
         type="button"
-        class={canAutoInstallDocker && onInstallDocker ? "btn btn-secondary" : "btn btn-primary"}
+        class={
+          (canAutoInstallDocker && onInstallDocker) || onOpenDockerGuide
+            ? "btn btn-secondary"
+            : "btn btn-primary"
+        }
         disabled={busy}
         onclick={openDownloadPage}
       >
@@ -156,13 +177,25 @@
       {/if}
     {:else if error.remediation === "startDockerDesktop"}
       {#if canLaunchDocker && onLaunchDocker}
-        <button type="button" class="btn btn-primary" disabled={busy} onclick={onLaunchDocker}>
-          {os === "linux" ? "Démarrer le service Docker" : "Lancer Docker Desktop"}
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={busy || launchingDocker}
+          onclick={onLaunchDocker}
+        >
+          <Icon name="play" size={15} />
+          <span>{launchingDocker ? "Lancement de Docker…" : "Lancer Docker"}</span>
         </button>
       {/if}
       {#if onRetry}
         <button type="button" class="btn btn-secondary" disabled={busy} onclick={onRetry}>
           Revérifier
+        </button>
+      {/if}
+      {#if onOpenDockerGuide}
+        <button type="button" class="btn btn-secondary" disabled={busy} onclick={onOpenDockerGuide}>
+          <Icon name="help-circle" size={15} />
+          <span>Aide / Guide Docker</span>
         </button>
       {/if}
     {:else if error.remediation === "fixLinuxDockerGroup"}
@@ -212,6 +245,13 @@
       </button>
     {/if}
   </div>
+
+  {#if launchingDocker && error.remediation === "startDockerDesktop"}
+    <p class="alert-info" role="status" style="margin-top: 2px;">
+      Lancement de Docker en cours… Patientez quelques instants (30 à 60 secondes au premier
+      démarrage), la détection est automatique.
+    </p>
+  {/if}
 
   {#if showInstallConsent && canAutoInstallDocker && onInstallDocker}
     <div

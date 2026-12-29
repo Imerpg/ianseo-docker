@@ -29,7 +29,9 @@
     type WorkspaceInspection,
   } from "../lib/types";
   import ConsoleOutput from "./ConsoleOutput.svelte";
+  import DockerGuideModal from "./DockerGuideModal.svelte";
   import ErrorCard from "./ErrorCard.svelte";
+  import Icon from "./Icon.svelte";
   import { prefixTimestamp } from "../lib/format";
 
   interface Props {
@@ -48,6 +50,7 @@
   let checkingDocker = $state(false);
   let waitingForDocker = $state(false);
   let installingDocker = $state(false);
+  let showDockerGuide = $state(false);
   let dockerInstallNote = $state<string | null>(null);
   let dockerRebootRecommended = $state(false);
 
@@ -149,7 +152,7 @@
     error = null;
     try {
       await launchDockerDesktop();
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 45; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         docker = await checkDockerStatus();
         if (docker.daemonRunning && docker.composeV2Available) {
@@ -359,11 +362,13 @@
         {error}
         canLaunchDocker={docker?.canLaunchDesktop ?? false}
         canAutoInstallDocker={docker?.canAutoInstall ?? false}
+        launchingDocker={waitingForDocker}
         os={docker?.os}
         busy={busy || waitingForDocker || installingDocker}
         onRetry={step === 2 ? refreshDocker : step === 5 ? runInitialInstall : undefined}
         onLaunchDocker={handleLaunchDockerDesktop}
         onInstallDocker={handleAutoInstallDocker}
+        onOpenDockerGuide={() => (showDockerGuide = true)}
         onFixLinuxPermissions={handleFixLinuxPermissions}
         onSwitchPort={step === 5 ? handlePortRemediation : useSuggestedPort}
       />
@@ -481,11 +486,24 @@
       {/if}
     </div>
   {:else if step === 2}
-    <div style="margin-bottom: 14px;">
-      <h2 style="font-size: 1.2rem; margin-bottom: 4px;">Vérification de Docker</h2>
-      <p class="field__hint">
-        Docker permet de faire fonctionner Ianseo et sa base de données de façon fiable et isolée.
-      </p>
+    <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px;">
+      <div>
+        <h2 style="font-size: 1.2rem; margin-bottom: 4px;">Vérification de Docker</h2>
+        <p class="field__hint">
+          Docker permet de faire fonctionner Ianseo et sa base de données de façon fiable et isolée.
+        </p>
+      </div>
+      {#if !dockerReady}
+        <button
+          type="button"
+          class="btn btn-secondary btn--sm"
+          disabled={installingDocker}
+          onclick={() => (showDockerGuide = true)}
+        >
+          <Icon name="book" size={15} />
+          <span>Tutoriel d’installation Docker</span>
+        </button>
+      {/if}
     </div>
 
     {#if checkingDocker && !docker}
@@ -565,19 +583,15 @@
           error={docker.error}
           canLaunchDocker={docker.canLaunchDesktop}
           canAutoInstallDocker={docker.canAutoInstall}
+          launchingDocker={waitingForDocker}
           os={docker.os}
           busy={checkingDocker || waitingForDocker || installingDocker}
           onRetry={refreshDocker}
           onLaunchDocker={handleLaunchDockerDesktop}
           onInstallDocker={handleAutoInstallDocker}
+          onOpenDockerGuide={() => (showDockerGuide = true)}
           onFixLinuxPermissions={handleFixLinuxPermissions}
         />
-      {/if}
-
-      {#if waitingForDocker}
-        <p class="alert-info" style="margin-top: 12px;" role="status">
-          Démarrage de Docker en cours… Patientez quelques instants, la détection est automatique.
-        </p>
       {/if}
     {/if}
 
@@ -871,3 +885,19 @@
     {/if}
   {/if}
 </div>
+
+{#if showDockerGuide}
+  <DockerGuideModal
+    {docker}
+    busy={checkingDocker || waitingForDocker || installingDocker}
+    launchingDocker={waitingForDocker}
+    {installingDocker}
+    installProgress={progress}
+    installNote={dockerInstallNote}
+    rebootRecommended={dockerRebootRecommended}
+    onClose={() => (showDockerGuide = false)}
+    onRefresh={refreshDocker}
+    onLaunchDocker={handleLaunchDockerDesktop}
+    onInstallDocker={handleAutoInstallDocker}
+  />
+{/if}

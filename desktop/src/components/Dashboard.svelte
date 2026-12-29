@@ -16,7 +16,9 @@
     normalizeAppError,
     type AppError,
     type DashboardSnapshot,
+    type ProgressEvent,
   } from "../lib/types";
+  import DockerGuideModal from "./DockerGuideModal.svelte";
   import ErrorCard from "./ErrorCard.svelte";
   import Icon from "./Icon.svelte";
   import InfoTip from "./InfoTip.svelte";
@@ -24,6 +26,7 @@
 
   interface Props {
     snapshot: DashboardSnapshot;
+    progress?: ProgressEvent | null;
     onRefresh: () => Promise<void>;
     onOpenLogs: () => void;
     onNotifyDone: (msg: string) => void;
@@ -31,12 +34,18 @@
 
   let {
     snapshot,
+    progress = null,
     onRefresh,
     onOpenLogs,
     onNotifyDone,
   }: Props = $props();
 
   let localBusy = $state(false);
+  let launchingDocker = $state(false);
+  let installingDocker = $state(false);
+  let dockerInstallNote = $state<string | null>(null);
+  let dockerRebootRecommended = $state(false);
+  let showDockerGuide = $state(false);
   let actionError = $state<AppError | null>(null);
   let selectedLanIndex = $state(0);
   let copiedUrl = $state(false);
@@ -48,6 +57,8 @@
   const isHealthy = $derived(snapshot.lifecycle === "healthy");
   const isStopped = $derived(snapshot.lifecycle === "stopped");
   const dockerUnavailable = $derived(snapshot.lifecycle === "dockerUnavailable");
+  const dockerMissing = $derived(!snapshot.docker.dockerFound);
+  const dockerStopped = $derived(snapshot.docker.dockerFound && !snapshot.docker.daemonRunning);
   const displayedError = $derived(actionError ?? snapshot.lastError);
 
   const selectedLan = $derived(
@@ -66,6 +77,18 @@
       case "degraded":
         return { title: "Préparation d’Ianseo…", cls: "hero-banner--busy" };
       case "dockerUnavailable":
+        if (launchingDocker) {
+          return { title: "Lancement de Docker en cours…", cls: "hero-banner--busy" };
+        }
+        if (installingDocker) {
+          return { title: "Installation de Docker en cours…", cls: "hero-banner--busy" };
+        }
+        if (dockerMissing) {
+          return { title: "Docker doit être installé", cls: "hero-banner--error" };
+        }
+        if (dockerStopped) {
+          return { title: "Docker est arrêté", cls: "hero-banner--error" };
+        }
         return { title: "Démarrage impossible pour l’instant", cls: "hero-banner--error" };
       case "error":
         return { title: "Action requise", cls: "hero-banner--error" };
@@ -122,33 +145,58 @@
   }
 
   async function handleLaunchDocker() {
+    if (launchingDocker) return;
+    launchingDocker = true;
     localBusy = true;
     actionError = null;
     try {
       await launchDockerDesktop();
-      for (let i = 0; i < 15; i++) {
+      let ready = false;
+      for (let i = 0; i < 45; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         await onRefresh();
-        if (snapshot.docker.daemonRunning && snapshot.docker.composeV2Available) break;
+        if (snapshot.docker.daemonRunning && snapshot.docker.composeV2Available) {
+          ready = true;
+          break;
+        }
+      }
+      if (ready) {
+        pushToast({
+          tone: "success",
+          message: "Docker est démarré ! Vous pouvez maintenant démarrer Ianseo.",
+        });
+      } else {
+        pushToast({
+          tone: "info",
+          message:
+            "Docker met plus de temps que prévu à démarrer. Vérifiez son icône puis cliquez sur « Revérifier ».",
+        });
       }
     } catch (e) {
       actionError = normalizeAppError(e);
     } finally {
+      launchingDocker = false;
       localBusy = false;
     }
   }
 
   async function handleAutoInstallDocker(approved: boolean) {
+    installingDocker = true;
     localBusy = true;
     actionError = null;
+    dockerInstallNote = null;
+    dockerRebootRecommended = false;
     try {
       const outcome = await installDockerAutomatically(approved);
+      dockerInstallNote = outcome.message;
+      dockerRebootRecommended = outcome.rebootRecommended;
       pushToast({ tone: "info", message: outcome.message, persistent: true });
       await onRefresh();
     } catch (e) {
       actionError = normalizeAppError(e);
       await onRefresh();
     } finally {
+      installingDocker = false;
       localBusy = false;
     }
   }
@@ -214,17 +262,45 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
+{#if installingDocker && progress && progress.operation === "docker-install"}
+  <div class="progress-box" style="margin-bottom: 14px;" role="status" aria-live="polite">
+    <div class="progress-box__top">
+      <span>{progress.label}</span>
+      <span class="mono tabular">{progress.percent} %</span>
+    </div>
+    <div class="progress-track">
+      <div class="progress-fill" style="width: {progress.percent}%;"></div>
+    </div>
+    <p class="field__hint" style="margin-top: 8px;">
+      Ne fermez pas cette fenêtre pendant l’installation. Si une fenêtre système d’autorisation
+      s’affiche, validez-la pour continuer.
+    </p>
+  </div>
+{/if}
+
+{#if dockerInstallNote}
+  <div
+    class={dockerRebootRecommended ? "alert-warning" : "alert-info"}
+    style="margin-bottom: 14px;"
+    role="status"
+  >
+    {dockerInstallNote}
+  </div>
+{/if}
+
 {#if displayedError}
   <div style="margin-bottom: 14px;">
     <ErrorCard
       error={displayedError}
       canLaunchDocker={snapshot.docker.canLaunchDesktop}
       canAutoInstallDocker={snapshot.docker.canAutoInstall}
+      {launchingDocker}
       os={snapshot.docker.os}
       busy={isBusy}
       onRetry={() => (dockerUnavailable ? onRefresh() : runAction(startStack, "Ianseo est démarré."))}
       onLaunchDocker={handleLaunchDocker}
       onInstallDocker={handleAutoInstallDocker}
+      onOpenDockerGuide={() => (showDockerGuide = true)}
       onFixLinuxPermissions={handleFixLinuxPermissions}
       onSwitchPort={(port) => runAction(() => applyPortFix(port), `Port ${port} activé.`)}
       onRestoreBackup={() => runAction(restoreEnvBackup, "Configuration restaurée.")}
@@ -248,6 +324,26 @@
         >
           <Icon name="external" size={16} />
           <span>Ouvrir Ianseo</span>
+        </button>
+      {:else if dockerStopped && snapshot.docker.canLaunchDesktop}
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={isBusy}
+          onclick={handleLaunchDocker}
+        >
+          <Icon name="play" size={15} />
+          <span>{launchingDocker ? "Lancement de Docker…" : "Lancer Docker"}</span>
+        </button>
+      {:else if dockerUnavailable}
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={isBusy}
+          onclick={() => (showDockerGuide = true)}
+        >
+          <Icon name="book" size={15} />
+          <span>Guide d’installation Docker</span>
         </button>
       {:else}
         <button
@@ -424,4 +520,20 @@
       </div>
     </div>
   </div>
+{/if}
+
+{#if showDockerGuide}
+  <DockerGuideModal
+    docker={snapshot.docker}
+    busy={isBusy}
+    {launchingDocker}
+    {installingDocker}
+    installProgress={progress}
+    installNote={dockerInstallNote}
+    rebootRecommended={dockerRebootRecommended}
+    onClose={() => (showDockerGuide = false)}
+    onRefresh={onRefresh}
+    onLaunchDocker={handleLaunchDocker}
+    onInstallDocker={handleAutoInstallDocker}
+  />
 {/if}

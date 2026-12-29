@@ -103,9 +103,9 @@ impl AppError {
 
     pub fn docker_missing() -> Self {
         let suggestion = if cfg!(target_os = "linux") {
-            "Sur Ubuntu ou Debian, installez Docker avec : sudo apt update && sudo apt install -y docker.io docker-compose-v2"
+            "Utilisez l'installation automatique ou ouvrez le Guide d'installation (tuto) ci-dessous pour installer Docker en quelques clics."
         } else {
-            "Téléchargez et installez Docker Desktop depuis le site officiel docker.com, puis cliquez sur « Revérifier »."
+            "Utilisez l'installation automatique ou ouvrez le Guide d'installation (tuto) ci-dessous — gratuit et sans compte Docker obligatoire."
         };
         Self {
             kind: ErrorKind::DockerMissing,
@@ -121,9 +121,9 @@ impl AppError {
 
     pub fn docker_stopped(details: Option<String>) -> Self {
         let suggestion = if cfg!(target_os = "linux") {
-            "Démarrez le service Docker avec : sudo systemctl enable --now docker"
+            "Cliquez sur « Lancer Docker » ci-dessous ou exécutez : sudo systemctl enable --now docker"
         } else {
-            "Ouvrez Docker Desktop et attendez que son icône indique qu'il est démarré, puis cliquez sur « Revérifier »."
+            "Cliquez sur « Lancer Docker » ci-dessous (ou ouvrez Docker Desktop) et patientez quelques instants, la détection est automatique."
         };
         Self {
             kind: ErrorKind::DockerStopped,

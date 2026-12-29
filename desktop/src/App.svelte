@@ -305,13 +305,21 @@
     dockerStartError = null;
     try {
       await launchDockerWithConsent(remember);
-      for (let i = 0; i < 20; i++) {
+      let ready = false;
+      for (let i = 0; i < 45; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         await refreshSnapshot();
         if (snapshot?.docker.daemonRunning) {
           dockerPromptDismissed = false;
+          ready = true;
           break;
         }
+      }
+      if (ready) {
+        pushToast({
+          tone: "success",
+          message: "Docker est démarré ! Vous pouvez maintenant démarrer Ianseo.",
+        });
       }
     } catch (e) {
       dockerStartError = normalizeAppError(e).message;
@@ -641,6 +649,7 @@
           {#if activeTab === "dashboard"}
             <Dashboard
               {snapshot}
+              progress={globalProgress}
               onRefresh={refreshSnapshot}
               onOpenLogs={() => openAdvancedSection("logs")}
               onNotifyDone={notifyOperationDone}
@@ -710,7 +719,7 @@
             </span>
             <div class="sonner-toast__body">
               {#if autoStartingDocker}
-                <span class="sonner-toast__title">Ouverture du moteur Docker…</span>
+                <span class="sonner-toast__title">Lancement de Docker…</span>
                 <span class="sonner-toast__desc">Patientez un instant.</span>
               {:else}
                 <span class="sonner-toast__title">Moteur Docker fermé</span>
@@ -744,7 +753,7 @@
                 class="sonner-toast__btn sonner-toast__btn--primary"
                 onclick={() => startDockerAndPoll(rememberDockerConsent)}
               >
-                Ouvrir Docker
+                Lancer Docker
               </button>
             </div>
           {/if}

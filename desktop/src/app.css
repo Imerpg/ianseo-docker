@@ -1516,6 +1516,16 @@ select {
   font-size: 0.88rem;
 }
 
+.alert-success {
+  background: var(--success-soft);
+  border: 1px solid var(--success-border);
+  border-left: 4px solid var(--success);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  color: var(--success-ink);
+  font-size: 0.88rem;
+}
+
 .confirm-drawer {
   background: var(--surface-subtle);
   border: 1px solid var(--border-strong);
@@ -3412,5 +3422,245 @@ select {
     padding: 10px 12px;
   }
 }
+
+/* ==========================================================================
+   Guide interactif d'installation & dépannage Docker
+   ========================================================================== */
+
+.modal-dialog--wide {
+  max-width: 720px;
+  max-height: min(90vh, 780px);
+}
+
+.docker-guide-modal {
+  padding: 18px 20px;
+  gap: 12px;
+}
+
+.docker-guide__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  padding-right: 4px;
+  min-height: 0;
+}
+
+.docker-guide__status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.docker-guide__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 0.82rem;
+  color: var(--text);
+}
+
+.docker-guide__callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.docker-guide__callout--primary {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.guide-os-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 8px;
+}
+
+.guide-os-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.guide-os-tab:hover {
+  background: var(--surface-subtle);
+  color: var(--text);
+}
+
+.guide-os-tab--active {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary-ink);
+}
+
+.guide-os-tab__tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.guide-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.guide-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  transition: border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.guide-step--done {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+}
+
+.guide-step__num {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--primary-soft);
+  color: var(--primary-ink);
+  font-weight: 700;
+  font-size: 0.84rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.guide-step--done .guide-step__num {
+  background: var(--success);
+  color: #ffffff;
+}
+
+.guide-step__content {
+  flex: 1;
+  min-width: 0;
+}
+
+.guide-step__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.guide-step__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.guide-step__check input[type="checkbox"] {
+  accent-color: var(--success);
+  width: 15px;
+  height: 15px;
+}
+
+.guide-bullets {
+  margin: 4px 0 0 18px;
+  padding: 0;
+  font-size: 0.85rem;
+  color: var(--text);
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.guide-cmd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--console-bg);
+  color: var(--console-ink);
+  margin-top: 6px;
+}
+
+.guide-cmd-row code {
+  word-break: break-all;
+  font-size: 0.8rem;
+  color: var(--console-ink);
+}
+
+.guide-troubleshoot {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  padding: 10px 13px;
+  font-size: 0.85rem;
+}
+
+.guide-troubleshoot summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.guide-troubleshoot__body {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.guide-troubleshoot__item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.docker-guide__footer {
+  justify-content: space-between;
+  align-items: center;
+}
+
 
 

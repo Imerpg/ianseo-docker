@@ -135,19 +135,31 @@ fn standard_docker_candidates() -> Vec<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
-        if let Some(pf) = env::var_os("ProgramFiles") {
+        for env_key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(pf) = env::var_os(env_key) {
+                list.push(
+                    PathBuf::from(pf)
+                        .join("Docker")
+                        .join("Docker")
+                        .join("resources")
+                        .join("bin")
+                        .join("docker.exe"),
+                );
+            }
+        }
+        if let Some(local) = env::var_os("LocalAppData") {
+            let local_path = PathBuf::from(local);
             list.push(
-                PathBuf::from(pf)
+                local_path
                     .join("Docker")
                     .join("Docker")
                     .join("resources")
                     .join("bin")
                     .join("docker.exe"),
             );
-        }
-        if let Some(local) = env::var_os("LocalAppData") {
             list.push(
-                PathBuf::from(local)
+                local_path
+                    .join("Programs")
                     .join("Docker")
                     .join("Docker")
                     .join("resources")
@@ -163,6 +175,150 @@ fn standard_docker_candidates() -> Vec<PathBuf> {
         list.push(PathBuf::from("/snap/bin/docker"));
     }
     list
+}
+
+/// Derive candidate Windows GUI launcher executables relative to a discovered `docker.exe` path
+/// (e.g. `D:\Docker\Docker\resources\bin\docker.exe` -> `D:\Docker\Docker\Docker Desktop.exe`).
+pub fn resolve_docker_desktop_candidates_from_cli_path(docker_bin: &Path) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let mut current = docker_bin.parent();
+    for _ in 0..4 {
+        let Some(dir) = current else {
+            break;
+        };
+        candidates.push(dir.join("Docker Desktop.exe"));
+        candidates.push(dir.join("Rancher Desktop.exe"));
+        candidates.push(dir.join("Podman Desktop.exe"));
+        current = dir.parent();
+    }
+    candidates
+}
+
+/// Parse a `REG_SZ` / `REG_EXPAND_SZ` value from `reg.exe query` output.
+pub fn parse_windows_reg_query_value(output: &str) -> Option<String> {
+    for line in output.lines() {
+        for marker in ["REG_EXPAND_SZ", "REG_SZ"] {
+            if let Some((_, rhs)) = line.split_once(marker) {
+                let cleaned = rhs.trim().trim_matches('"').trim();
+                if !cleaned.is_empty() {
+                    return Some(cleaned.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn query_windows_registry_path(key: &str, value_name: Option<&str>) -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = std::process::Command::new("reg.exe");
+    cmd.creation_flags(CREATE_NO_WINDOW).args(["query", key]);
+    match value_name {
+        Some(name) => {
+            cmd.args(["/v", name]);
+        }
+        None => {
+            cmd.arg("/ve");
+        }
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let val = parse_windows_reg_query_value(&raw)?;
+    let path = PathBuf::from(&val);
+    if path.is_file() {
+        return Some(path);
+    }
+    let joined = path.join("Docker Desktop.exe");
+    if joined.is_file() {
+        return Some(joined);
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn find_windows_docker_desktop_exe(docker_bin: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    for env_key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(pf) = env::var_os(env_key) {
+            let base = PathBuf::from(pf);
+            candidates.push(base.join("Docker").join("Docker").join("Docker Desktop.exe"));
+            candidates.push(base.join("Rancher Desktop").join("Rancher Desktop.exe"));
+        }
+    }
+    if let Some(local) = env::var_os("LocalAppData") {
+        let base = PathBuf::from(local);
+        candidates.push(base.join("Docker").join("Docker").join("Docker Desktop.exe"));
+        candidates.push(
+            base.join("Programs")
+                .join("Docker")
+                .join("Docker")
+                .join("Docker Desktop.exe"),
+        );
+        candidates.push(
+            base.join("Programs")
+                .join("Rancher Desktop")
+                .join("Rancher Desktop.exe"),
+        );
+    }
+    if let Some(bin) = docker_bin {
+        candidates.extend(resolve_docker_desktop_candidates_from_cli_path(bin));
+    }
+
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        return Some(found);
+    }
+
+    let reg_queries: &[(&str, Option<&str>)] = &[
+        (r"HKLM\SOFTWARE\Docker Inc.\Docker\1.0", Some("AppPath")),
+        (r"HKCU\SOFTWARE\Docker Inc.\Docker\1.0", Some("AppPath")),
+        (
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Docker Desktop.exe",
+            None,
+        ),
+        (
+            r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Docker Desktop.exe",
+            None,
+        ),
+        (
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Docker Desktop",
+            Some("InstallLocation"),
+        ),
+        (
+            r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Docker Desktop",
+            Some("InstallLocation"),
+        ),
+    ];
+    for (key, value_name) in reg_queries {
+        if let Some(found) = query_windows_registry_path(key, *value_name) {
+            return Some(found);
+        }
+    }
+
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn find_windows_docker_shortcut() -> Option<PathBuf> {
+    for env_key in ["ProgramData", "APPDATA"] {
+        if let Some(base) = env::var_os(env_key) {
+            let shortcut = PathBuf::from(base)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Docker Desktop.lnk");
+            if shortcut.is_file() {
+                return Some(shortcut);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -243,33 +399,56 @@ fn wsl_docker_desktop_exe() -> Option<PathBuf> {
     }
     let candidate = PathBuf::from("/mnt/c/Program Files/Docker/Docker/Docker Desktop.exe");
     if candidate.is_file() {
-        Some(candidate)
-    } else {
-        None
+        return Some(candidate);
     }
+    if let Ok(entries) = std::fs::read_dir("/mnt/c/Users") {
+        for entry in entries.flatten() {
+            let local_candidate = entry
+                .path()
+                .join("AppData")
+                .join("Local")
+                .join("Docker")
+                .join("Docker")
+                .join("Docker Desktop.exe");
+            if local_candidate.is_file() {
+                return Some(local_candidate);
+            }
+        }
+    }
+    None
 }
 
-fn can_launch_docker_desktop() -> bool {
+#[cfg(target_os = "macos")]
+fn find_macos_docker_app() -> Option<&'static str> {
+    if Path::new("/Applications/Docker.app").exists()
+        || dirs::home_dir().is_some_and(|h| h.join("Applications/Docker.app").exists())
+    {
+        return Some("Docker");
+    }
+    if Path::new("/Applications/OrbStack.app").exists() {
+        return Some("OrbStack");
+    }
+    if Path::new("/Applications/Rancher Desktop.app").exists() {
+        return Some("Rancher Desktop");
+    }
+    None
+}
+
+fn can_launch_docker_desktop(docker_bin: Option<&Path>) -> bool {
     #[cfg(target_os = "macos")]
     {
-        Path::new("/Applications/Docker.app").exists()
+        find_macos_docker_app().is_some() || docker_bin.is_some()
     }
     #[cfg(target_os = "windows")]
     {
-        env::var_os("ProgramFiles")
-            .map(|pf| {
-                PathBuf::from(pf)
-                    .join("Docker")
-                    .join("Docker")
-                    .join("Docker Desktop.exe")
-                    .is_file()
-            })
-            .unwrap_or(false)
+        find_windows_docker_desktop_exe(docker_bin).is_some()
+            || find_windows_docker_shortcut().is_some()
+            || docker_bin.is_some()
     }
     #[cfg(target_os = "linux")]
     {
         if is_wsl_linux() {
-            wsl_docker_desktop_exe().is_some()
+            wsl_docker_desktop_exe().is_some() || docker_bin.is_some()
         } else {
             linux_binary_exists("pkexec") && linux_binary_exists("systemctl")
         }
@@ -277,40 +456,97 @@ fn can_launch_docker_desktop() -> bool {
 }
 
 /// Attempt to start Docker Desktop (Windows/macOS/WSL2) or the systemd Docker service (Linux via pkexec).
-pub async fn launch_docker_desktop() -> Result<(), AppError> {
+pub async fn launch_docker_desktop(custom_docker_path: Option<&str>) -> Result<(), AppError> {
+    let docker_bin = locate_docker_binary(custom_docker_path);
+
     #[cfg(target_os = "macos")]
     {
-        let status = Command::new("open")
-            .args(["-a", "Docker"])
-            .status()
+        let app_name = find_macos_docker_app().unwrap_or("Docker");
+        if let Ok(status) = Command::new("open").args(["-a", app_name]).status().await {
+            if status.success() {
+                return Ok(());
+            }
+        }
+        if let Some(bin) = docker_bin {
+            if let Ok(Ok(status)) = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                Command::new(bin)
+                    .args(["desktop", "start"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status(),
+            )
             .await
-            .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
-        if status.success() {
-            return Ok(());
+            {
+                if status.success() {
+                    return Ok(());
+                }
+            }
         }
         return Err(AppError::docker_stopped(Some(
-            "Impossible de lancer Docker.app automatiquement.".to_string(),
+            "Impossible de lancer Docker Desktop automatiquement sur macOS. Ouvrez Docker depuis le dossier Applications.".to_string(),
         )));
     }
     #[cfg(target_os = "windows")]
     {
-        let desktop_exe = env::var_os("ProgramFiles")
-            .map(|pf| {
-                PathBuf::from(pf)
-                    .join("Docker")
-                    .join("Docker")
-                    .join("Docker Desktop.exe")
-            })
-            .filter(|p| p.is_file());
-        if let Some(exe) = desktop_exe {
-            let mut cmd = Command::new(exe);
+        if let Some(exe) = find_windows_docker_desktop_exe(docker_bin.as_deref()) {
+            let mut cmd = Command::new(&exe);
             configure_command(&mut cmd);
             cmd.spawn()
                 .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
             return Ok(());
         }
+
+        if let Some(shortcut) = find_windows_docker_shortcut() {
+            let mut cmd = Command::new("cmd.exe");
+            configure_command(&mut cmd);
+            let launched = cmd
+                .args(["/C", "start", ""])
+                .arg(&shortcut)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            if launched.is_ok() {
+                return Ok(());
+            }
+        }
+
+        if let Some(bin) = docker_bin {
+            let mut desktop_start = Command::new(&bin);
+            configure_command(&mut desktop_start);
+            if let Ok(Ok(status)) = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                desktop_start
+                    .args(["desktop", "start"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status(),
+            )
+            .await
+            {
+                if status.success() {
+                    return Ok(());
+                }
+            }
+        }
+
+        let mut shell_start = Command::new("cmd.exe");
+        configure_command(&mut shell_start);
+        if let Ok(status) = shell_start
+            .args(["/C", "start", "", "Docker Desktop"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+        {
+            if status.success() {
+                return Ok(());
+            }
+        }
+
         return Err(AppError::docker_stopped(Some(
-            "Docker Desktop.exe introuvable dans Program Files.".to_string(),
+            "Impossible de localiser ou démarrer Docker Desktop automatiquement. Ouvrez Docker Desktop depuis le menu Démarrer ou utilisez le Guide d'installation Docker."
+                .to_string(),
         )));
     }
     #[cfg(target_os = "linux")]
@@ -322,10 +558,27 @@ pub async fn launch_docker_desktop() -> Result<(), AppError> {
                     .map_err(|e| AppError::docker_stopped(Some(e.to_string())))?;
                 return Ok(());
             }
+            if let Some(bin) = docker_bin {
+                if let Ok(Ok(status)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    Command::new(bin)
+                        .args(["desktop", "start"])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status(),
+                )
+                .await
+                {
+                    if status.success() {
+                        return Ok(());
+                    }
+                }
+            }
             return Err(AppError::docker_stopped(Some(
-                "Docker Desktop.exe introuvable dans C:\\Program Files\\Docker\\Docker.".to_string(),
+                "Docker Desktop.exe introuvable côté Windows. Ouvrez Docker Desktop depuis le menu Démarrer de Windows.".to_string(),
             )));
         }
+        let _ = docker_bin;
         if linux_binary_exists("pkexec") && linux_binary_exists("systemctl") {
             let out = Command::new("pkexec")
                 .args(["systemctl", "enable", "--now", "docker"])
@@ -636,7 +889,7 @@ where
             detail_line: None,
         });
 
-        let _ = launch_docker_desktop().await;
+        let _ = launch_docker_desktop(custom_docker_path).await;
 
         for attempt in 0..22u8 {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -1246,10 +1499,11 @@ pub async fn check_docker_with_cache(
     cached: Option<&CachedDockerStatic>,
 ) -> (DockerDiagnostics, Option<CachedDockerStatic>) {
     let os = current_os_name().to_string();
-    let can_launch = can_launch_docker_desktop();
+    let docker_bin = locate_docker_binary(custom_path);
+    let can_launch = can_launch_docker_desktop(docker_bin.as_deref());
     let can_auto_install = can_auto_install_docker();
 
-    let Some(docker_bin) = locate_docker_binary(custom_path) else {
+    let Some(docker_bin) = docker_bin else {
         return (
             DockerDiagnostics {
                 docker_found: false,
@@ -2387,5 +2641,30 @@ exit 0
         assert!(!is_valid_posix_username("root; rm -rf /"));
         assert!(!is_valid_posix_username("UserWithCaps"));
         assert!(!is_valid_posix_username("../etc"));
+    }
+
+    #[test]
+    fn resolves_docker_desktop_candidates_relative_to_cli_path() {
+        let cli = Path::new("/opt/Docker/Docker/resources/bin/docker.exe");
+        let candidates = resolve_docker_desktop_candidates_from_cli_path(cli);
+        assert!(candidates.contains(&PathBuf::from("/opt/Docker/Docker/Docker Desktop.exe")));
+        assert!(candidates.contains(&PathBuf::from("/opt/Docker/Docker/Rancher Desktop.exe")));
+    }
+
+    #[test]
+    fn parses_windows_reg_query_values_cleanly() {
+        let sample = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Docker Inc.\\Docker\\1.0\r\n    AppPath    REG_SZ    C:\\Program Files\\Docker\\Docker\r\n";
+        assert_eq!(
+            parse_windows_reg_query_value(sample).as_deref(),
+            Some("C:\\Program Files\\Docker\\Docker")
+        );
+
+        let quoted = "    (Default)    REG_EXPAND_SZ    \"D:\\Apps\\Docker\\Docker Desktop.exe\"\n";
+        assert_eq!(
+            parse_windows_reg_query_value(quoted).as_deref(),
+            Some("D:\\Apps\\Docker\\Docker Desktop.exe")
+        );
+
+        assert_eq!(parse_windows_reg_query_value("ERROR: The system was unable to find the specified registry key."), None);
     }
 }
